@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Forces inside a shell</title>
+<style>
+  /* ---------- Color tokens (light mode) ---------- */
+  :root {
+    --bg: #ffffff;
+    --text: #1d1d1f;
+    --muted: #5f6368;
+    --track: #d9dce1;
+    --shell: #8c8c8c;
+    --far: #0073b3;        /* blue,   rgb(0.00,0.45,0.70) */
+    --near: #d65e00;       /* orange, rgb(0.84,0.37,0.00) */
+    --farFill: #d6ebf7;    /* pale blue */
+    --nearFill: #fce6cc;   /* pale orange */
+    --guide: #595959;
+    --dot: #000000;
+    color-scheme: light;
+    box-sizing: border-box;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  /* ---------- Dark mode ---------- */
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #16181c; --text: #e8eaed; --muted: #9aa0a6; --track: #3a3f47;
+      --shell: #9a9a9a; --far: #4fb3ef; --near: #ff9a4d;
+      --farFill: #1d3a4f; --nearFill: #4a3020; --guide: #b0b0b0; --dot: #f2f2f2;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #16181c; --text: #e8eaed; --muted: #9aa0a6; --track: #3a3f47;
+    --shell: #9a9a9a; --far: #4fb3ef; --near: #ff9a4d;
+    --farFill: #1d3a4f; --nearFill: #4a3020; --guide: #b0b0b0; --dot: #f2f2f2;
+    color-scheme: dark;
+  }
+  html { scroll-padding-top: env(safe-area-inset-top, 0px); }
+  *, *::before, *::after { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 12px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif;
+    font-size: 15px;
+    line-height: 1.45;
+  }
+  .wrap { max-width: 520px; margin: 0 auto; }
+
+  /* The drawing surface: always square, shrinks with the iframe */
+  canvas {
+    display: block;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    touch-action: none;   /* stops the page scrolling while you drag on a phone */
+    cursor: crosshair;
+  }
+
+  .controls { display: grid; gap: 10px; margin-top: 6px; }
+  .row {
+    display: grid;
+    grid-template-columns: 9.5em 1fr 3.2em;
+    align-items: center;
+    gap: 10px;
+  }
+  .row label { color: var(--text); }
+  .row output { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+  input[type="range"] { width: 100%; accent-color: var(--far); }
+  input[type="range"]:focus-visible { outline: 2px solid var(--far); outline-offset: 3px; }
+  .note { margin: 12px 0 0; color: var(--muted); font-size: 13.5px; }
+
+  @media (max-width: 380px) {
+    .row { grid-template-columns: 1fr 3.2em; }
+    .row label { grid-column: 1 / -1; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <canvas id="sim" aria-label="Spherical shell with an object inside and two opposite cones"></canvas>
+
+  <div class="controls">
+    <div class="row">
+      <label for="axis">Cone direction</label>
+      <input id="axis" type="range" min="0" max="359" step="1" value="25">
+      <output id="axisOut" for="axis">25°</output>
+    </div>
+    <div class="row">
+      <label for="open">Cone opening angle</label>
+      <input id="open" type="range" min="2" max="90" step="1" value="16">
+      <output id="openOut" for="open">16°</output>
+    </div>
+  </div>
+
+  <p class="note">Drag the black dot anywhere inside the shell. The pulls from the two highlighted patches stay equal and opposite. The picture is a slice through a spherical shell.</p>
+</div>
+
+<script>
+// ======================================================================
+//  Settings (same meaning as in the Asymptote version)
+// ======================================================================
+const R = 1;            // radius of the shell
+const FSCALE = 0.40;    // length of each force arrow (equal for both!)
+const PMAX = 0.92;      // how close to the shell the dot may be dragged (fraction of R)
+
+// Everything that can change while the page is running lives in "state".
+const state = {
+  P: { x: -0.30, y: -0.35 },  // location of the small object
+  axis: 25,                   // direction of the cone's center line, degrees
+  half: 8                     // half of the cone's opening angle, degrees
+};
+
+// ======================================================================
+//  Canvas setup and coordinate conversion
+// ======================================================================
+const canvas = document.getElementById('sim');
+const ctx = canvas.getContext('2d');
+const view = { cx: 0, cy: 0, s: 1, size: 300, dpr: 1 };
+
+// Called whenever the canvas changes size (for example, the iframe is resized).
+function resize() {
+  const rect = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;          // >1 on high-resolution screens
+  canvas.width  = Math.round(rect.width  * dpr);     // real pixel count
+  canvas.height = Math.round(rect.height * dpr);
+  view.dpr = dpr;
+  view.size = rect.width;
+  view.cx = rect.width / 2;                          // center of the canvas
+  view.cy = rect.height / 2;
+  view.s  = (rect.width / 2) / (R * 1.12);           // pixels per unit of length
+  draw();
+}
+
+// "World" coordinates: shell centered at (0,0), radius 1, y pointing UP.
+// "Screen" coordinates: pixels, (0,0) at top-left, y pointing DOWN.
+function toScreen(p) { return { x: view.cx + p.x * view.s, y: view.cy - p.y * view.s }; }
+function toWorld(sx, sy) { return { x: (sx - view.cx) / view.s, y: (view.cy - sy) / view.s }; }
+
+// ======================================================================
+//  Geometry helpers (these replace Asymptote's dir(), intersectionpoint(), arc())
+// ======================================================================
+function dir(deg) {                       // unit vector pointing at angle "deg"
+  const a = deg * Math.PI / 180;
+  return { x: Math.cos(a), y: Math.sin(a) };
+}
+
+// Where does a ray leaving P in direction "deg" hit the shell?
+// Solve |P + t*u| = R for the positive t.
+function hit(deg) {
+  const u = dir(deg), P = state.P;
+  const b = P.x * u.x + P.y * u.y;               // P · u
+  const c = P.x * P.x + P.y * P.y - R * R;       // |P|² − R²  (negative, since P is inside)
+  const t = -b + Math.sqrt(b * b - c);           // distance along the ray
+  return { x: P.x + t * u.x, y: P.y + t * u.y };
+}
+
+// Points along the shell, going counterclockwise from point "from" to point "to".
+function arcPoints(from, to) {
+  const a1 = Math.atan2(from.y, from.x);
+  let d = Math.atan2(to.y, to.x) - a1;
+  while (d < 0) d += 2 * Math.PI;                // always go the counterclockwise way
+  const n = Math.max(2, Math.ceil(d / (Math.PI / 180)));   // about one point per degree
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const a = a1 + d * i / n;
+    pts.push({ x: R * Math.cos(a), y: R * Math.sin(a) });
+  }
+  return pts;
+}
+
+// ======================================================================
+//  Small drawing helpers (lengths here are in screen pixels)
+// ======================================================================
+function pathThrough(points) {
+  ctx.beginPath();
+  points.forEach((p, i) => {
+    const s = toScreen(p);
+    if (i === 0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y);
+  });
+}
+function fillPoly(points, color) {
+  pathThrough(points); ctx.closePath();
+  ctx.fillStyle = color; ctx.fill();
+}
+function strokeLine(points, color, width, dash) {
+  pathThrough(points);
+  ctx.strokeStyle = color; ctx.lineWidth = width;
+  ctx.setLineDash(dash || []);
+  ctx.lineCap = 'butt';
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+function arrow(from, to, color, width, headLen) {
+  const a = toScreen(from), b = toScreen(to);
+  const ang = Math.atan2(b.y - a.y, b.x - a.x);
+  const back = { x: b.x - headLen * 0.8 * Math.cos(ang), y: b.y - headLen * 0.8 * Math.sin(ang) };
+  ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(back.x, back.y);
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.stroke();
+  const w = headLen * 0.45;                       // half-width of the arrowhead
+  ctx.beginPath();
+  ctx.moveTo(b.x, b.y);
+  ctx.lineTo(b.x - headLen * Math.cos(ang) + w * Math.sin(ang), b.y - headLen * Math.sin(ang) - w * Math.cos(ang));
+  ctx.lineTo(b.x - headLen * Math.cos(ang) - w * Math.sin(ang), b.y - headLen * Math.sin(ang) + w * Math.cos(ang));
+  ctx.closePath(); ctx.fillStyle = color; ctx.fill();
+}
+function label(text, p, color, px) {
+  const s = toScreen(p);
+  ctx.font = `italic ${px}px "Times New Roman", Times, serif`;
+  ctx.fillStyle = color; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, s.x, s.y);
+}
+
+// Read the current colors from the CSS variables (so light/dark mode both work).
+function colors() {
+  const cs = getComputedStyle(document.documentElement);
+  const v = name => cs.getPropertyValue(name).trim();
+  return { shell: v('--shell'), far: v('--far'), near: v('--near'),
+           farFill: v('--farFill'), nearFill: v('--nearFill'),
+           guide: v('--guide'), dot: v('--dot') };
+}
+
+// ======================================================================
+//  The main drawing routine: redraws the whole picture from "state"
+// ======================================================================
+function draw() {
+  ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);   // draw in CSS pixels
+  ctx.clearRect(0, 0, view.size, view.size);
+
+  const c = colors();
+  const k = view.size / 300;          // 1 "bp" in the Asymptote picture ≈ k pixels here
+  const P = state.P;
+  const axis = state.axis, h = state.half;
+  const nearAxis = axis + 180;        // the opposite direction
+
+  // ---------- Geometry of the two cones ----------
+  const farLo = hit(axis - h), farHi = hit(axis + h), farMid = hit(axis);
+  const nearLo = hit(nearAxis - h), nearHi = hit(nearAxis + h), nearMid = hit(nearAxis);
+  const farPatch = arcPoints(farLo, farHi);
+  const nearPatch = arcPoints(nearLo, nearHi);
+
+  // 1. Shaded cones
+  fillPoly([P, ...farPatch], c.farFill);
+  fillPoly([P, ...nearPatch], c.nearFill);
+
+  // 2. The shell
+  ctx.beginPath();
+  ctx.arc(view.cx, view.cy, R * view.s, 0, 2 * Math.PI);
+  ctx.strokeStyle = c.shell; ctx.lineWidth = 1.5 * k; ctx.stroke();
+
+  // 3. Cone edges
+  const edge = Math.max(1, 0.8 * k);
+  strokeLine([P, farLo], c.far, edge);  strokeLine([P, farHi], c.far, edge);
+  strokeLine([P, nearLo], c.near, edge); strokeLine([P, nearHi], c.near, edge);
+
+  // 4. Highlighted patches of shell
+  strokeLine(farPatch, c.far, 4 * k);
+  strokeLine(nearPatch, c.near, 4 * k);
+
+  // 5. Dashed center lines (these show the distances r1 and r2)
+  const dash = [4 * k, 3 * k];
+  strokeLine([P, farMid], c.guide, Math.max(1, 0.7 * k), dash);
+  strokeLine([P, nearMid], c.guide, Math.max(1, 0.7 * k), dash);
+
+  // 6. Force arrows (equal length, opposite directions)
+  const d = dir(axis);
+  const farTip = { x: P.x + FSCALE * d.x, y: P.y + FSCALE * d.y };
+  const nearTip = { x: P.x - FSCALE * d.x, y: P.y - FSCALE * d.y };
+  arrow(P, farTip, c.far, 1.8 * k, 10 * k);
+  arrow(P, nearTip, c.near, 1.8 * k, 10 * k);
+
+  // 7. The object
+  const s = toScreen(P);
+  ctx.beginPath(); ctx.arc(s.x, s.y, 3.5 * k, 0, 2 * Math.PI);
+  ctx.fillStyle = c.dot; ctx.fill();
+
+  // ---------- Labels r1 and r2, beside the midpoints of the dashed lines ----------
+  const perp = { x: -d.y, y: d.x };          // unit vector perpendicular to the center line
+  const off = 0.07;
+  const midFar = { x: (P.x + farMid.x) / 2 + off * perp.x, y: (P.y + farMid.y) / 2 + off * perp.y };
+  const midNear = { x: (P.x + nearMid.x) / 2 + off * perp.x, y: (P.y + nearMid.y) / 2 + off * perp.y };
+  label('r\u2081', midFar, c.guide, 15 * k);
+  label('r\u2082', midNear, c.guide, 15 * k);
+}
+
+// ======================================================================
+//  Dragging the dot (works with mouse, pen, and touch)
+// ======================================================================
+let dragging = false;
+
+function pointerWorld(e) {
+  const r = canvas.getBoundingClientRect();
+  return toWorld(e.clientX - r.left, e.clientY - r.top);
+}
+function moveP(w) {
+  const m = Math.hypot(w.x, w.y);
+  if (m > PMAX * R) { w.x *= PMAX * R / m; w.y *= PMAX * R / m; }  // keep the dot inside
+  state.P = w;
+  draw();
+}
+
+canvas.addEventListener('pointerdown', e => {
+  const w = pointerWorld(e);
+  if (Math.hypot(w.x, w.y) > 1.05 * R) return;   // ignore clicks well outside the shell
+  dragging = true;
+  canvas.setPointerCapture(e.pointerId);         // keep receiving moves even off the canvas
+  canvas.style.cursor = 'grabbing';
+  moveP(w);
+});
+canvas.addEventListener('pointermove', e => {
+  if (dragging) { moveP(pointerWorld(e)); return; }
+  const w = pointerWorld(e), P = state.P;
+  const nearDot = Math.hypot(w.x - P.x, w.y - P.y) * view.s < 14;
+  canvas.style.cursor = nearDot ? 'grab' : 'crosshair';
+});
+function endDrag() { dragging = false; canvas.style.cursor = 'crosshair'; }
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+
+// ======================================================================
+//  Sliders
+// ======================================================================
+const axisIn = document.getElementById('axis'), axisOut = document.getElementById('axisOut');
+const openIn = document.getElementById('open'), openOut = document.getElementById('openOut');
+
+axisIn.addEventListener('input', () => {
+  state.axis = Number(axisIn.value);
+  axisOut.textContent = axisIn.value + '\u00B0';
+  draw();
+});
+openIn.addEventListener('input', () => {
+  state.half = Number(openIn.value) / 2;          // slider shows the FULL opening angle
+  openOut.textContent = openIn.value + '\u00B0';
+  draw();
+});
+
+// ======================================================================
+//  Start-up: size the canvas now, and redraw on resize or theme change
+// ======================================================================
+new ResizeObserver(resize).observe(canvas);
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
+new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+resize();
+</script>
+</body>
+</html>
