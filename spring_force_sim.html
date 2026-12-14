@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Spring Forces</title>
+<style>
+  /* Make the page fill the iframe exactly, with no scrollbars or margins. */
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #ffffff;
+  }
+  /* The canvas stretches to fill the page; JavaScript handles the sharpness. */
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;   /* stops the page from scrolling when a finger drags on a phone/tablet */
+    user-select: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="sim"></canvas>
+
+<script>
+// =====================================================================
+//  SETTINGS YOU CAN CHANGE  (same meaning as in the Asymptote diagram)
+//  All lengths are in "diagram units" (1 unit = 1 cm in the Asymptote version).
+// =====================================================================
+const L0       = 6;     // natural (relaxed) length of the spring
+const k        = 0.8;   // arrow length per unit of x (plays the role of the spring constant)
+const nCoils   = 8;     // number of coils
+const r        = 0.6;   // coil radius (half the height of the spring)
+const a        = 0.25;  // how far each loop leans sideways
+const lead     = 0.7;   // straight wire at each end of the spring
+const forceY   = -0.9;  // height of the restoring-force arrow
+const appliedY = -0.9;  // height of the applied-force arrow (same = both on one line)
+
+const xMin = -2.5;      // most compression the student is allowed (negative = shorter)
+const xMax =  3.0;      // most stretch the student is allowed
+
+// ---- "Inertia" settings: how the end glides back after release ----
+const omega = 3.0;      // natural angular frequency (rad/s): bigger = faster return
+const zeta  = 1.15;     // damping ratio: 1 = critically damped, >1 = overdamped (no overshoot)
+
+// ---- Colors and fonts ----
+const RED   = "#d62728";
+const BLUE  = "#1f5bd6";
+const GRAY  = "#8a8a8a";
+const FONT  = "Georgia, 'Times New Roman', serif";
+
+// =====================================================================
+//  STATE: the numbers that change while the simulation runs
+// =====================================================================
+let x = 1.0;            // current change in length (starts stretched, like the diagram)
+let v = 0;              // current velocity of the free end (units per second)
+let dragging = false;   // is the student holding the end right now?
+let hovering = false;   // is the mouse over the end (used to show a highlight)?
+let hasDragged = false; // hides the "drag me" hint after the first drag
+
+// =====================================================================
+//  CANVAS SETUP AND COORDINATE CONVERSION
+// =====================================================================
+const canvas = document.getElementById("sim");
+const ctx = canvas.getContext("2d");
+
+// The "world window": the region of diagram units that must always be visible.
+const worldLeft = -0.6, worldRight = 12.4;   // wide enough for the longest arrow + its label
+const worldBottom = -2.5, worldTop = 2.2;    // tall enough for the top and bottom labels
+
+let scale = 40;      // pixels per diagram unit (recalculated on resize)
+let originX = 0;     // pixel position of diagram x = 0
+let originY = 0;     // pixel position of diagram y = 0
+let cssW = 500, cssH = 400;
+
+function resize() {
+  // Size of the canvas as it appears on the page (in CSS pixels).
+  cssW = canvas.clientWidth;
+  cssH = canvas.clientHeight;
+
+  // Phones and high-resolution screens pack 2-3 real pixels into each CSS pixel.
+  // Drawing at that higher resolution keeps lines crisp instead of blurry.
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width  = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  // Choose the largest scale that still fits the whole world window,
+  // then center the window inside the canvas.
+  const worldW = worldRight - worldLeft;
+  const worldH = worldTop - worldBottom;
+  scale = Math.min(cssW / worldW, cssH / worldH);
+  originX = (cssW - worldW * scale) / 2 - worldLeft * scale;
+  originY = (cssH - worldH * scale) / 2 + worldTop * scale;
+}
+
+// Convert diagram coordinates to screen pixels.
+// Note the minus sign on y: on screen, y grows DOWNWARD; in the diagram, it grows upward.
+function sx(wx) { return originX + wx * scale; }
+function sy(wy) { return originY - wy * scale; }
+// Convert a screen pixel x back into a diagram x (used for dragging).
+function worldX(px) { return (px - originX) / scale; }
+
+// Line widths and text size grow with the diagram so it looks the same at any size.
+function px(n) { return n * scale / 40; }
+
+// =====================================================================
+//  DRAWING HELPERS
+// =====================================================================
+function line(x1, y1, x2, y2, color, width, dash) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.setLineDash(dash || []);
+  ctx.beginPath();
+  ctx.moveTo(sx(x1), sy(y1));
+  ctx.lineTo(sx(x2), sy(y2));
+  ctx.stroke();
+  ctx.restore();
+}
+
+// Draw a filled triangular arrowhead whose tip is at (tx, ty) in diagram units,
+// pointing in the direction of (dx, dy). Size is in pixels.
+function arrowHead(tx, ty, dx, dy, size, color) {
+  const len = Math.hypot(dx, dy);
+  if (len === 0) return;
+  const ux = dx / len, uy = -dy / len;           // unit direction in SCREEN coordinates
+  const X = sx(tx), Y = sy(ty);
+  const w = size * 0.45;                          // half-width of the head
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(X, Y);
+  ctx.lineTo(X - ux * size - uy * w, Y - uy * size + ux * w);
+  ctx.lineTo(X - ux * size + uy * w, Y - uy * size - ux * w);
+  ctx.closePath();
+  ctx.fill();
+}
+
+// A straight arrow from (x1,y1) to (x2,y2). The head shrinks for very short arrows
+// so it never sticks out past the start of the arrow.
+function arrow(x1, y1, x2, y2, color, width, doubleHeaded) {
+  const lenPx = Math.hypot(x2 - x1, y2 - y1) * scale;
+  if (lenPx < 1) return;
+  const head = Math.min(px(11), lenPx * (doubleHeaded ? 0.45 : 0.6));
+  // Stop the shaft a little before the tip so its square end doesn't poke through the head.
+  const trim = head * 0.8 / scale;
+  const ux = (x2 - x1) / (lenPx / scale), uy = (y2 - y1) / (lenPx / scale);
+  const sx1 = doubleHeaded ? x1 + ux * trim : x1;
+  const sy1 = doubleHeaded ? y1 + uy * trim : y1;
+  line(sx1, sy1, x2 - ux * trim, y2 - uy * trim, color, width);
+  arrowHead(x2, y2, x2 - x1, y2 - y1, head, color);
+  if (doubleHeaded) arrowHead(x1, y1, x1 - x2, y1 - y2, head, color);
+}
+
+// Text at a diagram position. align: "left" | "center" | "right";
+// baseline: "top" | "middle" | "bottom". offX/offY nudge it by pixels.
+function label(text, wx, wy, align, baseline, color, offX, offY) {
+  ctx.save();
+  ctx.fillStyle = color || "#000";
+  ctx.font = `${px(15)}px ${FONT}`;
+  ctx.textAlign = align;
+  ctx.textBaseline = baseline;
+  ctx.fillText(text, sx(wx) + (offX || 0), sy(wy) + (offY || 0));
+  ctx.restore();
+}
+
+// =====================================================================
+//  DRAW ONE FRAME
+// =====================================================================
+function draw() {
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const L = L0 + x;                     // current spring length
+  const coilStart = lead;
+  const coilEnd = L - lead;
+  const p = (coilEnd - coilStart) / nCoils;   // pitch: forward distance per coil
+
+  // ---------- WALL ----------
+  line(0, -1.2, 0, 1.2, "#000", px(2.6));
+  for (let yy = -1.2; yy <= 1.2001; yy += 0.3) {
+    line(0, yy, -0.3, yy - 0.3, "#000", px(1));
+  }
+
+  // ---------- REFERENCE LINE at the relaxed end position ----------
+  line(L0, -1.9, L0, 1.5, GRAY, px(1.2), [px(6), px(4)]);
+
+  // ---------- "relaxed length" INDICATOR (dotted, along the bottom) ----------
+  line(0, -1.2, 0, -1.9, GRAY, px(1.2), [px(1.5), px(3)]);
+  line(0, -1.9, L0, -1.9, "#000", px(1.4), [px(1.5), px(3.5)]);
+  label("relaxed length", L0 / 2, -1.9, "center", "top", "#000", 0, px(5));
+
+  // ---------- Dashed line marking the current end position ----------
+  line(L, -1.9, L, 1.5, GRAY, px(1.2), [px(6), px(4)]);
+
+  // ---------- SPRING (same parametric curve as the Asymptote code) ----------
+  ctx.save();
+  ctx.strokeStyle = "#000";
+  ctx.lineWidth = px(2.1);
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(sx(0), sy(0));
+  ctx.lineTo(sx(coilStart), sy(0));
+  const steps = 30 * nCoils;
+  for (let i = 0; i <= steps; i++) {
+    const t = nCoils * i / steps;              // t runs from 0 to nCoils (1 unit of t = 1 coil)
+    const X = coilStart + p * t + a - a * Math.cos(2 * Math.PI * t);
+    const Y = r * Math.sin(2 * Math.PI * t);
+    ctx.lineTo(sx(X), sy(Y));
+  }
+  ctx.lineTo(sx(L), sy(0));
+  ctx.stroke();
+  ctx.restore();
+
+  // ---------- LENGTH CHANGE and FORCES (hidden when the spring is at rest length) ----------
+  if (Math.abs(x) > 0.02) {
+    const s = x > 0 ? 1 : -1;   // +1 stretched, -1 compressed (decides which side labels go)
+
+    // displacement: double-headed arrow along the top
+    arrow(L0, 1.5, L, 1.5, "#000", px(1.4), true);
+    label("displacement", (L0 + L) / 2, 1.5, "center", "bottom", "#000", 0, -px(6));
+
+    // restoring force: opposite to x, length proportional to |x|
+    arrow(L, forceY, L - k * x, forceY, RED, px(3));
+    // label sits under the arrow, starting just beside the spring's end
+    label("restoring force", L, forceY,
+          s > 0 ? "right" : "left", "top", RED, -s * px(4), px(7));
+
+    // applied force: only while the student is holding the end.
+    // While held still, it is equal in size and opposite in direction to the restoring force.
+    if (dragging) {
+      arrow(L, appliedY, L + k * x, appliedY, BLUE, px(3));
+      label("applied force", L, appliedY,
+            s > 0 ? "left" : "right", "top", BLUE, s * px(4), px(7));
+    }
+  }
+
+  // ---------- FREE END (the draggable handle) ----------
+  if (hovering || dragging) {
+    ctx.fillStyle = "rgba(31, 91, 214, 0.18)";
+    ctx.beginPath();
+    ctx.arc(sx(L), sy(0), px(14), 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  ctx.fillStyle = "#000";
+  ctx.beginPath();
+  ctx.arc(sx(L), sy(0), px(5), 0, 2 * Math.PI);
+  ctx.fill();
+
+  // ---------- Hint shown until the first drag ----------
+  if (!hasDragged) {
+    ctx.save();
+    ctx.fillStyle = "#555";
+    ctx.font = `italic ${px(14)}px ${FONT}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillText("Drag the end of the spring", cssW / 2, Math.max(8, sy(2.2) - px(30)));
+    ctx.restore();
+  }
+}
+
+// =====================================================================
+//  PHYSICS: a damped spring.
+//  acceleration = -(omega^2) * x  -  2 * zeta * omega * v
+//      first term: the spring pulls back toward x = 0 (restoring force)
+//      second term: friction-like damping that resists motion
+//  With zeta >= 1 the end eases back without ever overshooting.
+// =====================================================================
+function step(dt) {
+  if (dragging) { v = 0; return; }       // the student's hand controls x while dragging
+  const sub = 8;                          // split each frame into small steps for accuracy
+  const h = dt / sub;
+  for (let i = 0; i < sub; i++) {
+    const acc = -omega * omega * x - 2 * zeta * omega * v;
+    v += acc * h;                         // update velocity first...
+    x += v * h;                           // ...then position ("semi-implicit Euler", very stable)
+  }
+  if (Math.abs(x) < 1e-4 && Math.abs(v) < 1e-4) { x = 0; v = 0; }
+}
+
+let lastTime = null;
+function loop(time) {
+  if (lastTime === null) lastTime = time;
+  const dt = Math.min((time - lastTime) / 1000, 0.05);   // seconds; capped if the tab was hidden
+  lastTime = time;
+  step(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+// =====================================================================
+//  MOUSE / TOUCH INPUT  (pointer events cover mouse, pen, and touch)
+// =====================================================================
+function pointerPos(e) {
+  const rect = canvas.getBoundingClientRect();
+  return { X: e.clientX - rect.left, Y: e.clientY - rect.top };
+}
+function nearEnd(P, isTouch) {
+  const L = L0 + x;
+  const grab = isTouch ? px(30) : px(18);        // fingers get a bigger target
+  return Math.hypot(P.X - sx(L), P.Y - sy(0)) < grab;
+}
+function clamp(val, lo, hi) { return Math.max(lo, Math.min(hi, val)); }
+
+let grabOffset = 0;   // keeps the end from jumping if you grab slightly off-center
+
+canvas.addEventListener("pointerdown", e => {
+  const P = pointerPos(e);
+  if (nearEnd(P, e.pointerType === "touch")) {
+    dragging = true;
+    hasDragged = true;
+    grabOffset = worldX(P.X) - (L0 + x);
+    canvas.setPointerCapture(e.pointerId);   // keep receiving moves even outside the canvas
+    canvas.style.cursor = "grabbing";
+  }
+});
+
+canvas.addEventListener("pointermove", e => {
+  const P = pointerPos(e);
+  if (dragging) {
+    x = clamp(worldX(P.X) - grabOffset - L0, xMin, xMax);
+  } else {
+    hovering = nearEnd(P, e.pointerType === "touch");
+    canvas.style.cursor = hovering ? "grab" : "default";
+  }
+});
+
+function release(e) {
+  if (!dragging) return;
+  dragging = false;
+  v = 0;               // released from rest, so it glides back smoothly
+  const P = pointerPos(e);
+  hovering = nearEnd(P, e.pointerType === "touch");
+  canvas.style.cursor = hovering ? "grab" : "default";
+}
+canvas.addEventListener("pointerup", release);
+canvas.addEventListener("pointercancel", release);
+canvas.addEventListener("pointerleave", () => { if (!dragging) hovering = false; });
+
+// =====================================================================
+//  START
+// =====================================================================
+window.addEventListener("resize", resize);
+resize();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
