@@ -1,0 +1,1136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="eigennode-aspect" content="3/2">
+<title>Current and Voltage</title>
+<!-- Original AoPS interactive. Middle School Physics 2, MS212 (resistance, Ohm's law): batteries, an analog ammeter and a resistor in series. Step 1 records voltage and current in a table; Step 2 plots current against voltage. -->
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; overflow: hidden; }
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f0f0f0;
+  font-family: Arial, sans-serif;
+  user-select: none;
+}
+canvas { display: block; aspect-ratio: 3/2; height: min(100%, 66.667vw); width: auto; touch-action: none; cursor: default; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// ── Parameters ───────────────────────────────────────────────────────────────
+const Q    = new URLSearchParams(location.search);
+const num  = (k, d) => Q.has(k) && isFinite(+Q.get(k)) ? +Q.get(k) : d;
+const bool = (k, d) => Q.has(k) ? Q.get(k) !== '0' : d;
+const str  = (k, d) => Q.has(k) ? Q.get(k) : d;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// R is in ohms. It is never shown to students: they work it out from their data.
+// Green must have more resistance than red (the lesson compares those two).
+const RESISTORS = [
+  { id: 'red',    name: 'Red',    color: '#e74c3c', dark: '#a93226', light: '#f5b7b1', R: 10 },
+  { id: 'blue',   name: 'Blue',   color: '#3498db', dark: '#21618c', light: '#aed6f1', R: 15 },
+  { id: 'green',  name: 'Green',  color: '#27ae60', dark: '#196f3d', light: '#a9dfbf', R: 30 },
+  { id: 'purple', name: 'Purple', color: '#8e44ad', dark: '#5b2c6f', light: '#d7bde2', R: 20 },
+];
+const RES_IDS = RESISTORS.map(r => r.id);
+const resById = id => RESISTORS.find(r => r.id === id) || null;
+
+const CELL_V = 1.5, MIN_CELLS = 1, MAX_CELLS = 6;
+const MAX_ROWS = 12, GOAL = 5;
+const V_MAX = 10;              // voltage axis of the plot
+const METER_MAX = 1.0;         // ammeter full scale (A)
+
+const P_STEP     = Q.has('step') ? (Math.round(num('step', 1)) === 2 ? 2 : 1) : 0;
+const P_DEMO     = str('demo', 'none');
+const P_CIRCLE   = Q.has('circle') && Q.get('circle') !== '' ? num('circle', null) : null;
+const P_TUTORIAL = bool('tutorial', true);
+const P_BATT     = clamp(Math.round(num('batteries', 1)), MIN_CELLS, MAX_CELLS);
+const P_RES      = resById(str('resistor', 'none'));
+const P_READOUT  = bool('readout', true);
+// The how-to cards open by themselves unless turned off; a demo hides them unless tutorial=1 is given.
+const TUT_AUTO   = Q.has('tutorial') ? P_TUTORIAL : P_DEMO === 'none';
+
+// ── Canvas ───────────────────────────────────────────────────────────────────
+const DESIGN_W = 900, DESIGN_H = 600;
+const W = DESIGN_W, H = DESIGN_H;
+const BG = '#f0f0f0';
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+function fit() {
+  const dpr = window.devicePixelRatio || 1;
+  const cw = canvas.clientWidth, ch = canvas.clientHeight;
+  if (!cw || !ch) return;
+  canvas.width  = Math.round(cw * dpr);
+  canvas.height = Math.round(ch * dpr);
+  ctx.setTransform(canvas.width / DESIGN_W, 0, 0, canvas.height / DESIGN_H, 0, 0);
+  draw();
+}
+
+// ── Layout ───────────────────────────────────────────────────────────────────
+// Step 1: the circuit (left) and the data table (right).
+const WIRE_T = 255, WIRE_B = 430, WIRE_L = 60, WIRE_R = 550;
+const METER = { x: 85, y: 50, w: 230, h: 186, cx: 200, cy: 212, r: 104 };
+const POST_NEG = { x: 145, y: WIRE_T }, POST_POS = { x: 255, y: WIRE_T };
+const SLOT = { x: 445, y: WIRE_T, half: 60 };
+const PACK = { cx: 305, y: WIRE_B, cell: 52 };
+const TRAY = { x: 30, y: 520, w: 550, h: 70, cy: 555, xs: [175, 290, 405, 520] };
+const TBL = { x: 610, y: 58, w: 275, head: 28, rowH: 24, cols: [610, 672, 766, 858, 885] };
+const TBL_BOTTOM = TBL.y + TBL.head + MAX_ROWS * TBL.rowH;
+// Step 2: the plot (left) and the same table (right).
+const PL = 100, PR = 570, PT = 66, PB = 500;
+
+// ── State ────────────────────────────────────────────────────────────────────
+let step = 1, cells = P_BATT, slotted = P_RES ? P_RES.id : null;
+let rows = [];            // {res, V, I, pt: {V, I} | null}
+let sel = null;           // Step 2: the row the next click on the plot places
+let tutorial = 0;         // 0 = closed, 1 or 2 = that step's how-to card
+let confirming = false;   // the "Start over?" card
+const seen = { 1: false, 2: false };
+let flash = null;         // a short message that replaces the hint for a few seconds
+let drag = null, hover = null, pointer = null;
+const needle = { a: 0, v: 0 };
+let animId = 0, lastT = 0;
+
+const WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+const round2 = x => Math.round(x * 100 + 1e-9) / 100;
+const fmtV = v => v.toFixed(1);
+const fmtI = i => round2(i).toFixed(2);
+
+function current() {
+  const r = resById(slotted);
+  return r ? cells * CELL_V / r.R : 0;
+}
+function settingRecorded() {
+  return !!slotted && rows.some(w => w.res === slotted && Math.abs(w.V - cells * CELL_V) < 1e-9);
+}
+function nextUnplotted(from) {
+  const n = rows.length;
+  for (let k = 1; k <= n; k++) {
+    const i = (from + k + n) % n;
+    if (!rows[i].pt) return i;
+  }
+  return null;
+}
+
+// ── Actions ──────────────────────────────────────────────────────────────────
+function setFlash(text) {
+  flash = { text, until: performance.now() + 3500 };
+  setTimeout(draw, 3600);
+}
+function setCells(n) {
+  cells = clamp(n, MIN_CELLS, MAX_CELLS);
+  kick();
+}
+function record() {
+  const r = resById(slotted);
+  if (!r) { setFlash('Put a resistor in the slot first.'); return; }
+  if (settingRecorded()) { setFlash('That one is already in your table. Change the number of batteries, then click Record.'); return; }
+  if (rows.length >= MAX_ROWS) { setFlash('Your table is full. Click × on a row to remove it.'); return; }
+  const V = cells * CELL_V;
+  rows.push({ res: r.id, V, I: round2(V / r.R), pt: null });
+  flash = null;
+}
+function goStep2() {
+  step = 2;
+  sel = rows.length ? nextUnplotted(-1) : null;
+  if (TUT_AUTO && !seen[2]) { tutorial = 2; seen[2] = true; }
+}
+function askReset() {
+  if (rows.length) confirming = true;
+  else doReset();
+}
+function doReset() {
+  confirming = false;
+  step = 1;
+  cells = P_BATT;
+  slotted = P_RES ? P_RES.id : null;
+  rows = [];
+  sel = null;
+  flash = null;
+  kick();
+}
+
+// ── Needle (a lightly damped spring, like a real meter movement) ─────────────
+function kick() {
+  if (!animId) { lastT = performance.now(); animId = requestAnimationFrame(tick); }
+}
+function tick(t) {
+  const dt = clamp((t - lastT) / 1000, 0, 0.04);
+  lastT = t;
+  const target = current();
+  const k = 70, c = 2 * Math.sqrt(k) * 0.7;
+  needle.v += (-k * (needle.a - target) - c * needle.v) * dt;
+  needle.a += needle.v * dt;
+  if (Math.abs(needle.a - target) < 2e-4 && Math.abs(needle.v) < 2e-3) {
+    needle.a = target; needle.v = 0; animId = 0; draw();
+    return;
+  }
+  draw();
+  animId = requestAnimationFrame(tick);
+}
+
+// ── Drawing helpers ──────────────────────────────────────────────────────────
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function text(s, x, y, font, color, align, base) {
+  ctx.font = font; ctx.fillStyle = color;
+  ctx.textAlign = align || 'left'; ctx.textBaseline = base || 'middle';
+  ctx.fillText(s, x, y);
+}
+function line(x0, y0, x1, y1) {
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+}
+function poly(pts) {
+  ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.stroke();
+}
+function wrapLines(s, maxW) {
+  const words = s.split(' '), out = [];
+  let cur = '';
+  for (const w of words) {
+    const t = cur ? cur + ' ' + w : w;
+    if (cur && ctx.measureText(t).width > maxW) { out.push(cur); cur = w; } else cur = t;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+function arrowHead(x, y, ang, len) {
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x - len * Math.cos(ang - Math.PI / 6), y - len * Math.sin(ang - Math.PI / 6));
+  ctx.lineTo(x - len * Math.cos(ang + Math.PI / 6), y - len * Math.sin(ang + Math.PI / 6));
+  ctx.closePath(); ctx.fill();
+}
+function glow(x, y, w, h, r) {
+  ctx.save();
+  ctx.strokeStyle = '#3498db'; ctx.lineWidth = 3;
+  ctx.shadowColor = 'rgba(52,152,219,0.9)'; ctx.shadowBlur = 12;
+  roundRect(x - 5, y - 5, w + 10, h + 10, r + 5); ctx.stroke();
+  ctx.restore();
+}
+
+// A resistor body: two round end caps joined by a slimmer middle, 80 wide.
+function resistorPath() {
+  const cl = -26, cr = 26, R = 14, h = 11, dx = Math.sqrt(R * R - h * h), a = Math.asin(h / R);
+  ctx.beginPath();
+  ctx.moveTo(cl + dx, -h);
+  ctx.lineTo(cr - dx, -h);
+  ctx.arc(cr, 0, R, Math.PI + a, 3 * Math.PI - a);
+  ctx.lineTo(cl + dx, h);
+  ctx.arc(cl, 0, R, a, 2 * Math.PI - a);
+  ctx.closePath();
+}
+function drawResistor(r, x, y, sc, leadTo, lifted) {
+  ctx.save();
+  ctx.translate(x, y); ctx.scale(sc, sc);
+  ctx.strokeStyle = '#a3a3a3'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+  line(-leadTo, 0, leadTo, 0);
+  ctx.lineCap = 'butt';
+  resistorPath();
+  if (lifted) { ctx.save(); ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 12; ctx.shadowOffsetY = 5; ctx.fillStyle = r.color; ctx.fill(); ctx.restore(); }
+  const g = ctx.createLinearGradient(0, -14, 0, 14);
+  g.addColorStop(0, r.light); g.addColorStop(0.38, r.color); g.addColorStop(1, r.dark);
+  ctx.fillStyle = g; ctx.fill();
+  ctx.strokeStyle = r.dark; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.restore();
+}
+function drawResistorPlaceholder(x, y, sc) {
+  ctx.save();
+  ctx.translate(x, y); ctx.scale(sc, sc);
+  ctx.setLineDash([5, 5]);
+  ctx.strokeStyle = '#aab2b9'; ctx.lineWidth = 1.5;
+  resistorPath(); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
+// One 1.5 V cell lying flat, negative end at x, positive end at x + 52.
+function drawCell(x, y) {
+  const h = 26;
+  ctx.fillStyle = '#2b2b2b'; ctx.fillRect(x + 1, y - h / 2, 37, h);
+  ctx.fillStyle = '#c87533'; ctx.fillRect(x + 38, y - h / 2, 11, h);
+  ctx.fillStyle = 'rgba(255,255,255,0.16)'; ctx.fillRect(x + 1, y - h / 2 + 3, 48, 4);
+  ctx.fillStyle = '#aaa'; ctx.fillRect(x + 49, y - 5, 3, 10);
+  ctx.strokeStyle = '#111'; ctx.lineWidth = 1.2; ctx.strokeRect(x + 1, y - h / 2, 48, h);
+  text('1.5 V', x + 20, y + 1, 'bold 11px Arial', '#fff', 'center');
+  text('+', x + 43.5, y + 1, 'bold 13px Arial', '#3a1d05', 'center');
+}
+
+function drawButton(b) {
+  const on = b.enabled !== false, hov = on && hover === 'b:' + b.key;
+  ctx.save();
+  if (on) { ctx.shadowColor = 'rgba(0,0,0,0.2)'; ctx.shadowBlur = 4; ctx.shadowOffsetY = 2; }
+  ctx.fillStyle = !on ? '#c9cdd1' : b.gray ? (hov ? '#7f8c8d' : '#95a5a6') : (hov ? 'rgba(67,160,71,1)' : 'rgba(76,175,80,0.9)');
+  if (b.round) { ctx.beginPath(); ctx.arc(b.x + b.w / 2, b.y + b.h / 2, b.w / 2, 0, 2 * Math.PI); }
+  else roundRect(b.x, b.y, b.w, b.h, 4);
+  ctx.fill();
+  ctx.restore();
+  text(b.label, b.x + b.w / 2, b.y + b.h / 2 + 1, b.font || 'bold 15px Arial', on ? '#fff' : '#f4f4f4', 'center');
+}
+
+// ── Buttons ──────────────────────────────────────────────────────────────────
+function buttons() {
+  const b = [
+    { key: 'help',  label: '?',     x: 768, y: 12, w: 34, h: 32, font: 'bold 18px Arial', act: () => { tutorial = step; } },
+    { key: 'reset', label: 'Reset', x: 810, y: 12, w: 75, h: 32, act: askReset },
+  ];
+  if (step === 1) {
+    b.push({ key: 'minus', label: '−', round: true, x: 212, y: 460, w: 36, h: 36, font: 'bold 26px Arial', enabled: cells > MIN_CELLS, act: () => setCells(cells - 1) });
+    b.push({ key: 'plus',  label: '+', round: true, x: 362, y: 460, w: 36, h: 36, font: 'bold 26px Arial', enabled: cells < MAX_CELLS, act: () => setCells(cells + 1) });
+    b.push({ key: 'record', label: 'Record', x: TBL.x, y: TBL_BOTTOM + 12, w: TBL.w, h: 38, font: 'bold 17px Arial', enabled: !!slotted, act: record });
+    b.push({ key: 'step2', label: 'Go to Step 2  →', x: TBL.x, y: 542, w: TBL.w, h: 38, enabled: rows.length >= GOAL, act: goStep2 });
+  }
+  return b;
+}
+
+const TUT_CARD = { x: 130, y: 108, w: 640, h: 384 };
+const CONFIRM_CARD = { x: 250, y: 215, w: 400, h: 170 };
+function overlayButtons() {
+  if (confirming) {
+    const c = CONFIRM_CARD;
+    return [
+      { key: 'yes', label: 'Start over', x: c.x + 56, y: c.y + 108, w: 136, h: 38, act: doReset },
+      { key: 'no',  label: 'Cancel', gray: true, x: c.x + 208, y: c.y + 108, w: 136, h: 38, act: () => { confirming = false; } },
+    ];
+  }
+  if (tutorial) {
+    const c = TUT_CARD;
+    return [{ key: 'gotit', label: 'Got it', x: c.x + c.w / 2 - 65, y: c.y + c.h - 60, w: 130, h: 40, font: 'bold 17px Arial', act: () => { tutorial = 0; } }];
+  }
+  return [];
+}
+
+// ── Step 1: the circuit ──────────────────────────────────────────────────────
+function packEnds() {
+  const L = cells * PACK.cell;
+  return [PACK.cx - L / 2, PACK.cx + L / 2];
+}
+function meterAngle(I) {
+  const f = clamp(I / METER_MAX, -0.03, 1.04);
+  return (-140 + 100 * f) * Math.PI / 180;
+}
+
+function drawWires() {
+  const [x0, x1] = packEnds();
+  ctx.strokeStyle = '#2f2f2f'; ctx.lineWidth = 4; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  poly([[POST_POS.x, WIRE_T], [SLOT.x - SLOT.half, WIRE_T]]);
+  poly([[SLOT.x + SLOT.half, WIRE_T], [WIRE_R, WIRE_T], [WIRE_R, WIRE_B], [x1, WIRE_B]]);
+  poly([[x0, WIRE_B], [WIRE_L, WIRE_B], [WIRE_L, WIRE_T], [POST_NEG.x, WIRE_T]]);
+  ctx.lineCap = 'butt'; ctx.lineJoin = 'miter';
+}
+
+function drawPack() {
+  const [x0] = packEnds();
+  for (let i = 0; i < cells; i++) drawCell(x0 + i * PACK.cell, PACK.y);
+  text(fmtV(cells * CELL_V) + ' V', PACK.cx, 475, 'bold 26px Arial', '#2c3e50', 'center');
+  text(cells + (cells === 1 ? ' battery' : ' batteries'), PACK.cx, 502, '13px Arial', '#666', 'center');
+}
+
+function drawAmmeter() {
+  const M = METER, cx = M.cx, cy = M.cy, r = M.r;
+  // stems down to the binding posts
+  ctx.fillStyle = '#4d5656';
+  for (const p of [POST_NEG, POST_POS]) ctx.fillRect(p.x - 4, M.y + M.h - 4, 8, p.y - (M.y + M.h) + 4);
+  // case
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.25)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 3;
+  roundRect(M.x, M.y, M.w, M.h, 14); ctx.fillStyle = '#34495e'; ctx.fill();
+  ctx.restore();
+  // face
+  roundRect(M.x + 12, M.y + 12, M.w - 24, M.h - 24, 8);
+  ctx.fillStyle = '#fbf8ef'; ctx.fill();
+  ctx.strokeStyle = '#bdb6a0'; ctx.lineWidth = 1.5; ctx.stroke();
+  // scale: 0 to 1 A, a tick every 0.02 A
+  ctx.strokeStyle = '#222';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.arc(cx, cy, r, meterAngle(0), meterAngle(METER_MAX)); ctx.stroke();
+  for (let i = 0; i <= 50; i++) {
+    const a = meterAngle(i * METER_MAX / 50);
+    const len = i % 10 === 0 ? 15 : i % 5 === 0 ? 11 : 6;
+    ctx.lineWidth = i % 5 === 0 ? 1.6 : 1;
+    line(cx + (r - len) * Math.cos(a), cy + (r - len) * Math.sin(a), cx + r * Math.cos(a), cy + r * Math.sin(a));
+  }
+  for (let k = 0; k <= 5; k++) {
+    const v = k * 0.2, a = meterAngle(v), rr = r + 13;
+    text(k === 0 ? '0' : v.toFixed(1), cx + rr * Math.cos(a), cy + rr * Math.sin(a), 'bold 12px Arial', '#222', 'center');
+  }
+  text('A', cx, cy - 42, 'bold 28px Arial', '#34495e', 'center');
+  // needle
+  const a = meterAngle(needle.a);
+  ctx.strokeStyle = '#c0392b'; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+  line(cx - 14 * Math.cos(a), cy - 14 * Math.sin(a), cx + (r - 5) * Math.cos(a), cy + (r - 5) * Math.sin(a));
+  ctx.lineCap = 'butt';
+  ctx.beginPath(); ctx.arc(cx, cy, 8, 0, 2 * Math.PI); ctx.fillStyle = '#2c3e50'; ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, cy, 3, 0, 2 * Math.PI); ctx.fillStyle = '#95a5a6'; ctx.fill();
+  // binding posts
+  for (const [p, col, sign] of [[POST_NEG, '#222', '−'], [POST_POS, '#c0392b', '+']]) {
+    ctx.beginPath(); ctx.arc(p.x, p.y, 11, 0, 2 * Math.PI);
+    ctx.fillStyle = col; ctx.fill();
+    ctx.strokeStyle = '#111'; ctx.lineWidth = 1.5; ctx.stroke();
+    text(sign, p.x, p.y + 1, 'bold 16px Arial', '#fff', 'center');
+  }
+  text('Ammeter', cx, WIRE_T - 1, 'bold 14px Arial', '#333', 'center');
+}
+
+function nearSlot(x, y) { return Math.abs(x - SLOT.x) < 85 && Math.abs(y - SLOT.y) < 55; }
+
+function drawSlot() {
+  const r = resById(slotted);
+  const liftedFromSlot = drag && drag.type === 'res' && drag.fromSlot && drag.moved;
+  if (r && !liftedFromSlot) {
+    drawResistor(r, SLOT.x, SLOT.y, 1, SLOT.half - 4);
+  } else {
+    const dragging = drag && drag.type === 'res' && drag.moved;
+    const near = dragging && pointer && nearSlot(pointer.x - drag.dx, pointer.y - drag.dy);
+    ctx.save();
+    ctx.setLineDash([5, 5]);
+    ctx.strokeStyle = near ? '#3498db' : '#8f9ba5'; ctx.lineWidth = near ? 3 : 2;
+    roundRect(SLOT.x - 46, SLOT.y - 21, 92, 42, 8);
+    if (near) { ctx.fillStyle = 'rgba(52,152,219,0.12)'; ctx.fill(); }
+    ctx.stroke();
+    ctx.restore();
+    text('Put a resistor here', SLOT.x, SLOT.y + 36, '13px Arial', '#777', 'center');
+  }
+  // the two clips the resistor's leads go into
+  for (const sx of [SLOT.x - SLOT.half, SLOT.x + SLOT.half]) {
+    roundRect(sx - 9, SLOT.y - 8, 18, 16, 3);
+    ctx.fillStyle = '#9aa0a6'; ctx.fill();
+    ctx.strokeStyle = '#5d6368'; ctx.lineWidth = 1.5; ctx.stroke();
+  }
+}
+
+function trayPos(id) { return { x: TRAY.xs[RES_IDS.indexOf(id)], y: TRAY.cy }; }
+
+function drawTray() {
+  roundRect(TRAY.x, TRAY.y, TRAY.w, TRAY.h, 10);
+  ctx.fillStyle = '#e1e5e8'; ctx.fill();
+  ctx.strokeStyle = '#c3cad0'; ctx.lineWidth = 1.5; ctx.stroke();
+  text('Resistors', TRAY.x + 16, TRAY.cy, 'bold 15px Arial', '#333');
+  for (const r of RESISTORS) {
+    const t = trayPos(r.id);
+    const away = r.id === slotted || (drag && drag.type === 'res' && drag.id === r.id && drag.moved);
+    if (away) drawResistorPlaceholder(t.x, t.y, 0.9);
+    else drawResistor(r, t.x, t.y, 0.9, 50, hover === 'r:' + r.id);
+  }
+}
+
+function drawStep1() {
+  drawWires();
+  drawPack();
+  drawAmmeter();
+  drawSlot();
+  drawTray();
+  // Guide the eye to the next thing to do.
+  if (!tutorial && !confirming && !drag && rows.length < GOAL) {
+    if (!slotted) glow(TRAY.x, TRAY.y, TRAY.w, TRAY.h, 10);
+    else if (settingRecorded()) glow(204, 452, 202, 58, 8);
+    else glow(TBL.x, TBL_BOTTOM + 12, TBL.w, 38, 4);
+  }
+}
+
+// ── The data table (both steps) ──────────────────────────────────────────────
+function rowRect(i) { return { x: TBL.x, y: TBL.y + TBL.head + i * TBL.rowH, w: TBL.w, h: TBL.rowH }; }
+
+function drawCheck(x, y) {
+  ctx.strokeStyle = '#27ae60'; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  poly([[x - 7, y], [x - 2, y + 5], [x + 7, y - 6]]);
+  ctx.lineCap = 'butt'; ctx.lineJoin = 'miter';
+}
+
+function drawTable() {
+  const T = TBL, c = T.cols;
+  ctx.fillStyle = '#fff'; ctx.fillRect(T.x, T.y, T.w, TBL_BOTTOM - T.y);
+  ctx.fillStyle = '#dfe4e8'; ctx.fillRect(T.x, T.y, T.w, T.head);
+  const hy = T.y + T.head / 2 + 1;
+  text('Resistor',    (c[0] + c[1]) / 2, hy, 'bold 13px Arial', '#333', 'center');
+  text('Voltage (V)', (c[1] + c[2]) / 2, hy, 'bold 13px Arial', '#333', 'center');
+  text('Current (A)', (c[2] + c[3]) / 2, hy, 'bold 13px Arial', '#333', 'center');
+  for (let i = 0; i < MAX_ROWS; i++) {
+    const rr = rowRect(i), my = rr.y + rr.h / 2 + 1, row = rows[i];
+    if (!row) continue;
+    if (step === 2 && i === sel) { ctx.fillStyle = '#fff3b0'; ctx.fillRect(rr.x, rr.y, rr.w, rr.h); }
+    else if (step === 2 && hover === 'row:' + i) { ctx.fillStyle = '#eef3f7'; ctx.fillRect(rr.x, rr.y, rr.w, rr.h); }
+    drawResistor(resById(row.res), (c[0] + c[1]) / 2, my - 1, 0.42, 58);
+    text(fmtV(row.V), (c[1] + c[2]) / 2, my, '15px Arial', '#222', 'center');
+    text(fmtI(row.I), (c[2] + c[3]) / 2, my, '15px Arial', '#222', 'center');
+    if (step === 1) text('×', (c[3] + c[4]) / 2, my, 'bold 19px Arial', hover === 'x:' + i ? '#c0392b' : '#b3bac0', 'center');
+    else if (row.pt) drawCheck((c[3] + c[4]) / 2, my);
+  }
+  ctx.strokeStyle = '#d3d9de'; ctx.lineWidth = 1;
+  for (let i = 1; i < MAX_ROWS; i++) { const y = T.y + T.head + i * T.rowH; line(T.x, y, T.x + T.w, y); }
+  for (let k = 1; k <= 3; k++) line(c[k], T.y, c[k], TBL_BOTTOM);
+  ctx.strokeStyle = '#8f9ba5'; ctx.lineWidth = 1.5;
+  line(T.x, T.y + T.head, T.x + T.w, T.y + T.head);
+  ctx.strokeRect(T.x, T.y, T.w, TBL_BOTTOM - T.y);
+  if (step === 2 && sel !== null) {
+    const rr = rowRect(sel);
+    ctx.strokeStyle = '#d4a017'; ctx.lineWidth = 2.5; ctx.strokeRect(rr.x + 1, rr.y + 1, rr.w - 2, rr.h - 2);
+  }
+}
+
+// ── Hint box under the table ─────────────────────────────────────────────────
+function step1Message() {
+  if (flash && performance.now() < flash.until) return { kind: 'warn', text: flash.text };
+  const n = rows.length;
+  if (n >= GOAL) return { kind: 'done', title: 'Nice! You have ' + WORDS[n] + ' data points.', text: 'Wait for your instructor to say to go on to Step 2.' };
+  let hint;
+  if (!slotted) hint = 'Click a resistor in the tray to put it in the circuit.';
+  else if (settingRecorded()) hint = 'Change the number of batteries with − or +. Then click Record again.';
+  else hint = n === 0 ? 'Click Record to put this voltage and current in your table.' : 'Click Record to add this one to your table.';
+  return { kind: 'hint', title: 'Data points: ' + n + ' of ' + GOAL, text: hint };
+}
+function step2Message() {
+  if (!rows.length) return { kind: 'hint', title: 'Your table is empty.', text: 'Click Reset to go back to Step 1 and take some data.' };
+  if (sel !== null) {
+    const r = rows[sel];
+    if (!r.pt) return { kind: 'hint', title: 'Plot the highlighted row: ' + fmtV(r.V) + ' V and ' + fmtI(r.I) + ' A.', text: 'Click the plot where that voltage and that current meet.' };
+    return { kind: 'hint', title: 'Move this point.', text: 'Click the plot where it should go, or drag the point.' };
+  }
+  return { kind: 'done', title: 'All your points are plotted.', text: 'To fix a point, drag it, or click its row and then click the plot.' };
+}
+function drawMessage() {
+  const m = step === 1 ? step1Message() : step2Message();
+  const x = TBL.x, w = TBL.w, pad = 12, y0 = step === 1 ? TBL_BOTTOM + 62 : TBL_BOTTOM + 14;
+  ctx.font = 'bold 15px Arial';
+  const tl = m.title ? wrapLines(m.title, w - 2 * pad) : [];
+  ctx.font = '14px Arial';
+  const bl = m.text ? wrapLines(m.text, w - 2 * pad) : [];
+  const h = 2 * pad + tl.length * 20 + bl.length * 19 + (tl.length && bl.length ? 4 : 0);
+  const sty = m.kind === 'done' ? ['#e9f7ef', '#27ae60', '#1e8449']
+            : m.kind === 'warn' ? ['#fdecea', '#e74c3c', '#a93226']
+            : ['#ffffff', '#c9d1d7', '#2c3e50'];
+  roundRect(x, y0, w, h, 6);
+  ctx.fillStyle = sty[0]; ctx.fill();
+  ctx.strokeStyle = sty[1]; ctx.lineWidth = 1.5; ctx.stroke();
+  let y = y0 + pad;
+  for (const s of tl) { text(s, x + pad, y, 'bold 15px Arial', sty[2], 'left', 'top'); y += 20; }
+  if (tl.length && bl.length) y += 4;
+  for (const s of bl) { text(s, x + pad, y, '14px Arial', m.kind === 'warn' ? sty[2] : '#444', 'left', 'top'); y += 19; }
+}
+
+// ── Step 2: the plot ─────────────────────────────────────────────────────────
+function iTop() {
+  const used = [...new Set(rows.map(w => w.res))];
+  if (!used.length) return 1.0;
+  const maxI = Math.max(...used.map(id => MAX_CELLS * CELL_V / resById(id).R));
+  for (const t of [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0]) if (t >= maxI - 1e-9) return t;
+  return Math.ceil(maxI * 10 - 1e-9) / 10;
+}
+function iStep(top) {
+  for (const s of [0.01, 0.02, 0.05, 0.1, 0.2]) if (top / s <= 10 + 1e-9) return s;
+  return 0.5;
+}
+const vx = V => PL + V / V_MAX * (PR - PL);
+const iy = (I, top) => PB - I / top * (PB - PT);
+function snapPt(x, y) {
+  const top = iTop();
+  const V = clamp(Math.round((x - PL) / (PR - PL) * V_MAX * 10) / 10, 0, V_MAX);
+  const I = clamp(Math.round((PB - y) / (PB - PT) * top * 100) / 100, 0, top);
+  return { V, I };
+}
+function inPlot(p) { return p.x >= PL - 12 && p.x <= PR + 12 && p.y >= PT - 12 && p.y <= PB + 12; }
+
+function drawPoint(row, x, y, alpha) {
+  const r = resById(row.res);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.beginPath(); ctx.arc(x, y, 7, 0, 2 * Math.PI);
+  ctx.fillStyle = r.color; ctx.fill();
+  ctx.strokeStyle = r.dark; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.restore();
+}
+
+function drawStep2() {
+  const top = iTop(), st = iStep(top), dec = st < 0.1 ? 2 : 1;
+  const nI = Math.round(top / st);
+  // background and grid
+  ctx.fillStyle = '#fff'; ctx.fillRect(PL, PT, PR - PL, PB - PT);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = '#eef1f3';
+  for (let k = 0; k < V_MAX; k++) { const x = vx(k + 0.5); line(x, PT, x, PB); }
+  for (let k = 0; k < nI; k++) { const y = iy((k + 0.5) * st, top); line(PL, y, PR, y); }
+  ctx.strokeStyle = '#ccd3d9';
+  for (let k = 1; k <= V_MAX; k++) { const x = vx(k); line(x, PT, x, PB); }
+  for (let k = 1; k <= nI; k++) { const y = iy(k * st, top); line(PL, y, PR, y); }
+  // axes
+  ctx.strokeStyle = '#333'; ctx.lineWidth = 2;
+  poly([[PL, PT], [PL, PB], [PR, PB]]);
+  ctx.lineWidth = 1.5;
+  for (let k = 0; k <= V_MAX; k++) {
+    const x = vx(k);
+    line(x, PB, x, PB + 6);
+    text(String(k), x, PB + 18, '14px Arial', '#333', 'center');
+  }
+  for (let k = 0; k <= nI; k++) {
+    const y = iy(k * st, top);
+    line(PL - 6, y, PL, y);
+    text(k === 0 ? '0' : (k * st).toFixed(dec), PL - 10, y, '14px Arial', '#333', 'right');
+  }
+  text('Voltage (V)', (PL + PR) / 2, PB + 46, 'bold 17px Arial', '#333', 'center');
+  ctx.save();
+  ctx.translate(38, (PT + PB) / 2); ctx.rotate(-Math.PI / 2);
+  text('Current (A)', 0, 0, 'bold 17px Arial', '#333', 'center');
+  ctx.restore();
+
+  // legend: one entry per resistor in the table
+  const used = [...new Set(rows.map(w => w.res))];
+  if (used.length) {
+    ctx.font = '14px Arial';
+    const labels = used.map(id => resById(id).name + ' resistor');
+    const bw = Math.max(...labels.map(s => ctx.measureText(s).width)) + 44, bh = 12 + used.length * 22;
+    const bx = PL + 12, by = PT + 12;
+    ctx.fillStyle = 'rgba(255,255,255,0.95)'; ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = '#b8c1c8'; ctx.lineWidth = 1; ctx.strokeRect(bx, by, bw, bh);
+    used.forEach((id, k) => {
+      const yy = by + 17 + k * 22;
+      drawPoint({ res: id }, bx + 16, yy, 1);
+      text(labels[k], bx + 31, yy + 1, '14px Arial', '#333');
+    });
+  }
+
+  // where a click would put the point, with guide lines to both axes
+  let guide = null;
+  if (drag && drag.type === 'point' && rows[drag.idx] && rows[drag.idx].pt) guide = { row: rows[drag.idx], ...rows[drag.idx].pt, ghost: false };
+  else if (!drag && hover === 'plot' && sel !== null && pointer) guide = { row: rows[sel], ...snapPt(pointer.x, pointer.y), ghost: true };
+  if (guide && P_READOUT) {
+    const gx = vx(guide.V), gy = iy(guide.I, top);
+    ctx.save();
+    ctx.setLineDash([5, 5]); ctx.strokeStyle = '#7f8c8d'; ctx.lineWidth = 1.5;
+    line(gx, gy, gx, PB); line(gx, gy, PL, gy);
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  // the points
+  rows.forEach((row, i) => {
+    if (!row.pt) return;
+    const x = vx(row.pt.V), y = iy(row.pt.I, top);
+    if (i === sel && !(drag && drag.type === 'point')) {
+      ctx.beginPath(); ctx.arc(x, y, 12, 0, 2 * Math.PI);
+      ctx.strokeStyle = '#d4a017'; ctx.lineWidth = 3; ctx.stroke();
+    }
+    drawPoint(row, x, y, 1);
+  });
+  if (guide && guide.ghost) drawPoint(guide.row, vx(guide.V), iy(guide.I, top), 0.45);
+
+  // dashed oval around the points at one voltage (for lesson images)
+  if (P_CIRCLE !== null) {
+    const ys = rows.filter(w => w.pt && Math.abs(w.pt.V - P_CIRCLE) < 0.05).map(w => iy(w.pt.I, top));
+    if (ys.length) {
+      const y0 = Math.min(...ys) - 24, y1 = Math.max(...ys) + 24;
+      ctx.save();
+      ctx.setLineDash([5, 5]); ctx.strokeStyle = '#333'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.ellipse(vx(P_CIRCLE), (y0 + y1) / 2, 22, (y1 - y0) / 2, 0, 0, 2 * Math.PI); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }
+
+  // readout next to the pointer
+  if (guide && P_READOUT) {
+    const gx = vx(guide.V), gy = iy(guide.I, top);
+    const s = fmtV(guide.V) + ' V, ' + fmtI(guide.I) + ' A';
+    ctx.font = 'bold 14px Arial';
+    const tw = ctx.measureText(s).width + 14;
+    let bx = gx + 14, by = gy - 34;
+    if (bx + tw > PR) bx = gx - 14 - tw;
+    if (by < PT + 2) by = gy + 12;
+    roundRect(bx, by, tw, 24, 4);
+    ctx.fillStyle = 'rgba(255,255,255,0.95)'; ctx.fill();
+    ctx.strokeStyle = '#7f8c8d'; ctx.lineWidth = 1; ctx.stroke();
+    text(s, bx + 7, by + 12.5, 'bold 14px Arial', '#2c3e50');
+  }
+}
+
+// ── Overlays ─────────────────────────────────────────────────────────────────
+const TUT = {
+  1: { title: 'Step 1: Take data', items: [
+    'Put a resistor in the circuit: click one in the tray, or drag it into the empty slot.',
+    'Click − or + to change the number of batteries. The ammeter shows the current.',
+    'Click Record. The voltage and the current go into your table.',
+    'Record five data points.',
+  ] },
+  2: { title: 'Step 2: Plot your data', items: [
+    'The highlighted row in your table is the next point to plot.',
+    'Find its voltage on the bottom axis and its current on the side axis.',
+    'Click the plot where they meet. A dot appears in the resistor\'s color.',
+    'To fix a dot, drag it. Or click its row, then click the plot.',
+  ] },
+};
+
+function drawTutorial() {
+  const c = TUT_CARD, t = TUT[tutorial];
+  ctx.fillStyle = 'rgba(30,40,50,0.45)'; ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.3)'; ctx.shadowBlur = 20; ctx.shadowOffsetY = 6;
+  roundRect(c.x, c.y, c.w, c.h, 12); ctx.fillStyle = '#fff'; ctx.fill();
+  ctx.restore();
+  text(t.title, c.x + 30, c.y + 40, 'bold 22px Arial', '#2c3e50');
+  let y = c.y + 82;
+  t.items.forEach((s, k) => {
+    ctx.beginPath(); ctx.arc(c.x + 44, y + 9, 13, 0, 2 * Math.PI);
+    ctx.fillStyle = 'rgba(76,175,80,0.9)'; ctx.fill();
+    text(String(k + 1), c.x + 44, y + 10, 'bold 15px Arial', '#fff', 'center');
+    ctx.font = '16px Arial';
+    for (const ln of wrapLines(s, 320)) { text(ln, c.x + 68, y, '16px Arial', '#333', 'left', 'top'); y += 22; }
+    y += 14;
+  });
+  const ix = c.x + 418, iyy = c.y + 70;
+  if (tutorial === 1) drawTutIllus1(ix, iyy); else drawTutIllus2(ix, iyy);
+  for (const b of overlayButtons()) drawButton(b);
+}
+
+// A resistor going from the tray into the slot.
+function drawTutIllus1(x, y) {
+  roundRect(x, y, 196, 220, 10); ctx.fillStyle = '#f3f5f7'; ctx.fill();
+  const cx = x + 98, sy = y + 52;
+  ctx.strokeStyle = '#2f2f2f'; ctx.lineWidth = 3;
+  line(x + 12, sy, cx - 52, sy); line(cx + 52, sy, x + 184, sy);
+  ctx.save(); ctx.setLineDash([5, 5]); ctx.strokeStyle = '#3498db'; ctx.lineWidth = 2.5;
+  roundRect(cx - 42, sy - 19, 84, 38, 7); ctx.stroke(); ctx.restore();
+  for (const sx of [cx - 52, cx + 52]) { roundRect(sx - 8, sy - 7, 16, 14, 3); ctx.fillStyle = '#9aa0a6'; ctx.fill(); }
+  drawResistor(RESISTORS[0], cx, y + 178, 0.85, 50);
+  ctx.strokeStyle = '#3498db'; ctx.fillStyle = '#3498db'; ctx.lineWidth = 3;
+  line(cx, y + 156, cx, sy + 34);
+  arrowHead(cx, sy + 26, -Math.PI / 2, 13);
+  text('click', cx + 14, y + 112, 'bold 13px Arial', '#3498db');
+  text('or drag', cx + 14, y + 129, 'bold 13px Arial', '#3498db');
+}
+
+// A small plot with one point and dashed lines down to each axis.
+function drawTutIllus2(x, y) {
+  roundRect(x, y, 196, 220, 10); ctx.fillStyle = '#f3f5f7'; ctx.fill();
+  const ox = x + 60, oy = y + 170, w = 120, h = 135;
+  ctx.fillStyle = '#fff'; ctx.fillRect(ox, oy - h, w, h);
+  ctx.strokeStyle = '#dde2e6'; ctx.lineWidth = 1;
+  for (let k = 1; k <= 5; k++) { line(ox + k * w / 5, oy - h, ox + k * w / 5, oy); line(ox, oy - k * h / 5, ox + w, oy - k * h / 5); }
+  ctx.strokeStyle = '#333'; ctx.lineWidth = 2;
+  poly([[ox, oy - h], [ox, oy], [ox + w, oy]]);
+  const px = ox + 3 * w / 5, py = oy - 3 * h / 5;
+  ctx.save(); ctx.setLineDash([5, 5]); ctx.strokeStyle = '#7f8c8d'; ctx.lineWidth = 1.5;
+  line(px, py, px, oy); line(px, py, ox, py);
+  ctx.restore();
+  drawPoint({ res: 'red' }, px, py, 1);
+  text('3.0 V', px, oy + 13, 'bold 12px Arial', '#333', 'center');
+  text('0.30 A', ox - 5, py, 'bold 12px Arial', '#333', 'right');
+  text('Voltage (V)', ox + w / 2, oy + 34, '12px Arial', '#555', 'center');
+  text('Current (A)', x + 10, y + 18, '12px Arial', '#555');
+}
+
+function drawConfirm() {
+  const c = CONFIRM_CARD;
+  ctx.fillStyle = 'rgba(30,40,50,0.45)'; ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.3)'; ctx.shadowBlur = 20; ctx.shadowOffsetY = 6;
+  roundRect(c.x, c.y, c.w, c.h, 12); ctx.fillStyle = '#fff'; ctx.fill();
+  ctx.restore();
+  text('Start over?', c.x + c.w / 2, c.y + 38, 'bold 21px Arial', '#2c3e50', 'center');
+  text('This clears your data table and your plot.', c.x + c.w / 2, c.y + 72, '16px Arial', '#444', 'center');
+  for (const b of overlayButtons()) drawButton(b);
+}
+
+// ── Main draw ────────────────────────────────────────────────────────────────
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
+  text(step === 1 ? 'Step 1: Take data' : 'Step 2: Plot your data', 20, 29, 'bold 21px Arial', '#2c3e50');
+  if (step === 1) drawStep1(); else drawStep2();
+  drawTable();
+  drawMessage();
+  for (const b of buttons()) drawButton(b);
+  if (step === 1 && drag && drag.type === 'res' && drag.moved && pointer) {
+    drawResistor(resById(drag.id), pointer.x - drag.dx, pointer.y - drag.dy, 1, 50, true);
+  }
+  if (tutorial) drawTutorial();
+  else if (confirming) drawConfirm();
+}
+
+// ── Hit testing ──────────────────────────────────────────────────────────────
+function inRect(p, r) { return p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h; }
+function hitButton(list, p) { return list.find(b => inRect(p, b)) || null; }
+function hitRowIndex(p) {
+  if (p.x < TBL.x || p.x > TBL.x + TBL.w) return null;
+  const i = Math.floor((p.y - (TBL.y + TBL.head)) / TBL.rowH);
+  return i >= 0 && i < rows.length ? i : null;
+}
+function hitDelete(p) {
+  const i = hitRowIndex(p);
+  return i !== null && p.x >= TBL.cols[3] ? i : null;
+}
+function hitResistor(p) {
+  if (slotted && Math.abs(p.x - SLOT.x) < 50 && Math.abs(p.y - SLOT.y) < 22) return slotted;
+  for (const r of RESISTORS) {
+    if (r.id === slotted) continue;
+    const t = trayPos(r.id);
+    if (Math.abs(p.x - t.x) < 48 && Math.abs(p.y - t.y) < 24) return r.id;
+  }
+  return null;
+}
+function hitPoint(p) {
+  const top = iTop();
+  let best = null, bd = 11;
+  rows.forEach((row, i) => {
+    if (!row.pt) return;
+    const d = Math.hypot(p.x - vx(row.pt.V), p.y - iy(row.pt.I, top));
+    if (d < bd) { bd = d; best = i; }
+  });
+  return best;
+}
+function hoverAt(p) {
+  if (tutorial || confirming) { const b = hitButton(overlayButtons(), p); return b ? 'b:' + b.key : null; }
+  const b = hitButton(buttons(), p);
+  if (b) return b.enabled === false ? null : 'b:' + b.key;
+  if (step === 1) {
+    const d = hitDelete(p); if (d !== null) return 'x:' + d;
+    const r = hitResistor(p); if (r) return 'r:' + r;
+  } else {
+    const i = hitRowIndex(p); if (i !== null) return 'row:' + i;
+    const k = hitPoint(p); if (k !== null) return 'pt:' + k;
+    if (inPlot(p) && sel !== null) return 'plot';
+  }
+  return null;
+}
+function cursorFor(h) {
+  if (!h) return 'default';
+  if (h.startsWith('r:') || h.startsWith('pt:')) return 'grab';
+  if (h === 'plot') return 'crosshair';
+  return 'pointer';
+}
+
+// ── Pointer handling ─────────────────────────────────────────────────────────
+function toLogical(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * DESIGN_W / r.width, y: (e.clientY - r.top) * DESIGN_H / r.height };
+}
+function inCard(p) { return inRect(p, confirming ? CONFIRM_CARD : TUT_CARD); }
+
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  const p = toLogical(e);
+  pointer = p;
+  drag = null;
+  if (tutorial || confirming) {
+    const b = hitButton(overlayButtons(), p);
+    if (b) drag = { type: 'button', btn: b };
+    else if (!inCard(p)) drag = { type: 'dismiss' };
+  } else {
+    const b = hitButton(buttons(), p);
+    if (b) { if (b.enabled !== false) drag = { type: 'button', btn: b }; }
+    else if (step === 1) {
+      const d = hitDelete(p);
+      const rid = d === null ? hitResistor(p) : null;
+      if (d !== null) drag = { type: 'delete', idx: d };
+      else if (rid) {
+        const fromSlot = rid === slotted;
+        const c = fromSlot ? { x: SLOT.x, y: SLOT.y } : trayPos(rid);
+        drag = { type: 'res', id: rid, fromSlot, sx: p.x, sy: p.y, dx: p.x - c.x, dy: p.y - c.y, moved: false };
+        canvas.style.cursor = 'grabbing';
+      }
+    } else {
+      const i = hitRowIndex(p);
+      if (i !== null) sel = i;
+      else if (inPlot(p)) {
+        const k = hitPoint(p);
+        const top = iTop();
+        if (k !== null) {
+          const pt = rows[k].pt;
+          drag = { type: 'point', idx: k, prevSel: sel, placing: false, moved: false, sx: p.x, sy: p.y,
+                   ox: p.x - vx(pt.V), oy: p.y - iy(pt.I, top) };
+          canvas.style.cursor = 'grabbing';
+        } else if (sel !== null) {
+          rows[sel].pt = snapPt(p.x, p.y);
+          drag = { type: 'point', idx: sel, prevSel: sel, placing: true, moved: false, sx: p.x, sy: p.y, ox: 0, oy: 0 };
+        }
+      }
+    }
+  }
+  if (drag) canvas.setPointerCapture(e.pointerId);
+  hover = hoverAt(p);
+  draw();
+});
+
+canvas.addEventListener('pointermove', e => {
+  const p = toLogical(e);
+  pointer = p;
+  if (drag && drag.type === 'res') {
+    if (Math.hypot(p.x - drag.sx, p.y - drag.sy) > 5) drag.moved = true;
+  } else if (drag && drag.type === 'point') {
+    if (Math.hypot(p.x - drag.sx, p.y - drag.sy) > 3) drag.moved = true;
+    if (drag.moved || drag.placing) {
+      rows[drag.idx].pt = snapPt(p.x - drag.ox, p.y - drag.oy);
+      if (drag.moved) sel = drag.idx;
+    }
+  }
+  if (!drag) {
+    hover = hoverAt(p);
+    canvas.style.cursor = cursorFor(hover);
+  }
+  draw();
+});
+
+function endDrag(e) {
+  if (!drag) return;
+  const p = toLogical(e);
+  const d = drag;
+  drag = null;
+  if (d.type === 'button') {
+    if (inRect(p, d.btn)) d.btn.act();
+  } else if (d.type === 'dismiss') {
+    if (!inCard(p)) { tutorial = 0; confirming = false; }
+  } else if (d.type === 'delete') {
+    if (hitDelete(p) === d.idx) { rows.splice(d.idx, 1); flash = null; }
+  } else if (d.type === 'res') {
+    if (!d.moved) slotted = d.fromSlot ? null : d.id;
+    else if (nearSlot(p.x - d.dx, p.y - d.dy)) slotted = d.id;
+    else if (d.fromSlot) slotted = null;
+    flash = null;
+    kick();
+  } else if (d.type === 'point') {
+    if (!d.placing && !d.moved) {
+      // A click on a dot that didn't move it. If a different row is waiting to be
+      // plotted, the click was meant for that row; otherwise pick this dot's row.
+      if (d.prevSel !== null && d.prevSel !== d.idx && !rows[d.prevSel].pt) {
+        rows[d.prevSel].pt = snapPt(p.x, p.y);
+        sel = nextUnplotted(d.prevSel);
+      } else sel = d.idx;
+    } else sel = nextUnplotted(d.idx);
+  }
+  hover = hoverAt(p);
+  canvas.style.cursor = cursorFor(hover);
+  draw();
+}
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', () => { drag = null; draw(); });
+canvas.addEventListener('pointerleave', () => { if (!drag) { hover = null; pointer = null; draw(); } });
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && (tutorial || confirming)) { tutorial = 0; confirming = false; draw(); }
+});
+
+// ── Start ────────────────────────────────────────────────────────────────────
+function init() {
+  if (P_DEMO === 'redgreen') {
+    for (const id of ['red', 'green']) for (let n = 1; n <= 5; n++) {
+      const V = n * CELL_V, I = round2(V / resById(id).R);
+      rows.push({ res: id, V, I, pt: { V, I } });
+    }
+    step = 2;
+  }
+  if (P_STEP) step = P_STEP;
+  if (step === 2) sel = rows.length ? nextUnplotted(-1) : null;
+  if (TUT_AUTO) { tutorial = step; seen[step] = true; }
+  needle.a = current();
+}
+init();
+new ResizeObserver(fit).observe(canvas);
+fit();
+</script>
+
+<!-- CHEAT PANEL — visible only when ?cheat=1 is in the URL -->
+<script>
+(function () {
+  var _cpQ = new URLSearchParams(location.search);
+  if (_cpQ.get('cheat') !== '1') return;
+
+  // ── CONFIGURE: one entry per exposed URL param ──────────────────────────
+  var CHEAT_DEFS = [
+    {name:'step',      type:'select', values:['1','2'], default:'1', desc:'Step to start on (1 = circuit and table, 2 = table and plot)'},
+    {name:'demo',      type:'select', values:['none','redgreen'], default:'none', desc:'Pre-filled data. redgreen = five rows each for the red and green resistors (1.5 to 7.5 V), all plotted; starts on Step 2 with the how-to cards off'},
+    {name:'circle',    type:'number', min:0, max:10, step:0.5, desc:'Draw a dashed oval around the plotted points at this voltage, e.g. 6 (blank = none)'},
+    {name:'tutorial',  type:'toggle', default:1, desc:'Show the how-to card at the start of each step (the ? button always works)'},
+    {name:'batteries', type:'number', min:1, max:6, step:1, default:1, desc:'Number of 1.5 V batteries at the start'},
+    {name:'resistor',  type:'select', values:['none','red','blue','green','purple'], default:'none', desc:'Resistor already in the circuit at the start'},
+    {name:'readout',   type:'toggle', default:1, desc:'While plotting, show guide lines and the voltage and current under the pointer'},
+  ];
+  var EMBED_KEYS = ['cheat']; // keys stripped from the embeddable URL
+  var SCROLL_KEY = 'cheatPanelScroll:' + location.pathname;
+  var _scrollEl = null;
+  function saveScroll() {
+    if (_scrollEl) { try { sessionStorage.setItem(SCROLL_KEY, String(_scrollEl.scrollTop)); } catch (e) {} }
+  }
+  function go(url) { saveScroll(); location.href = url; }
+
+  function buildCleanUrl(ov) {
+    var p = new URLSearchParams(location.search);
+    EMBED_KEYS.forEach(function(k) { p.delete(k); });
+    for (var k in ov) { var v=ov[k]; if(v===null||v==='') p.delete(k); else p.set(k,v); }
+    var qs = p.toString();
+    return location.origin + location.pathname + (qs ? '?' + qs : '');
+  }
+  function buildCheatUrl(ov) {
+    var b = buildCleanUrl(ov);
+    return b + (b.indexOf('?') >= 0 ? '&' : '?') + 'cheat=1';
+  }
+  function getEff(d) {
+    var r = _cpQ.get(d.name);
+    return r !== null ? r : (d['default'] !== undefined ? String(d['default']) : '');
+  }
+  function isTruthy(v) { return v!=='0'&&v!=='false'&&v!=='no'&&v!=='off'&&v!==''; }
+
+  function makeControl(d) {
+    var eff = getEff(d);
+    if (d.type === 'toggle') {
+      var on = isTruthy(eff), btn = document.createElement('button');
+      btn.textContent = on ? '1 (on)' : '0 (off)';
+      btn.style.cssText = 'background:'+(on?'#1b3d1b':'#3d1b1b')+';color:'+(on?'#6dca80':'#e07070')+
+        ';border:1px solid '+(on?'#2a7a3a':'#8a2a2a')+';border-radius:3px;padding:3px 10px;'+
+        'cursor:pointer;font-size:12px;min-width:70px';
+      btn.onclick = function() { var u={}; u[d.name]=on?'0':'1'; go(buildCheatUrl(u)); };
+      return btn;
+    }
+    if (d.type === 'select') {
+      var sel = document.createElement('select');
+      sel.style.cssText = 'background:#0d1b2a;color:#c8d8e8;border:1px solid #2a3f5f;'+
+        'border-radius:3px;padding:3px 8px;font-size:12px;cursor:pointer';
+      d.values.forEach(function(v) {
+        var o = document.createElement('option'); o.value=v; o.textContent=v;
+        if (eff===String(v)) o.selected=true; sel.appendChild(o);
+      });
+      sel.onchange = function() { var u={}; u[d.name]=sel.value; go(buildCheatUrl(u)); };
+      return sel;
+    }
+    var inp = document.createElement('input');
+    inp.type = d.type==='number' ? 'number' : 'text'; inp.value = eff;
+    if (d.min!==undefined) inp.min=String(d.min);
+    if (d.max!==undefined) inp.max=String(d.max);
+    if (d.step!==undefined) inp.step=String(d.step);
+    inp.style.cssText = 'background:#0d1b2a;color:#c8d8e8;border:1px solid #2a3f5f;'+
+      'border-radius:3px;padding:3px 6px;width:'+(d.type==='number'?'90':'220')+'px;font-size:12px';
+    inp.onchange = function() { var u={}; u[d.name]=inp.value; go(buildCheatUrl(u)); };
+    return inp;
+  }
+
+  function typeLabel(d) {
+    if (d.type==='toggle') return '0|1';
+    if (d.type==='select') return d.values.join('|');
+    if (d.type==='number'&&d.min!==undefined&&d.max!==undefined) return d.min+'–'+d.max;
+    return d.type;
+  }
+
+  function render() {
+    var panel = document.createElement('div');
+    panel.style.cssText = 'position:fixed;bottom:0;left:0;right:0;'+
+      'background:rgba(12,18,32,0.97);color:#c8d8e8;'+
+      'font-family:"Segoe UI",system-ui,monospace;font-size:13px;'+
+      'border-top:2px solid #3a7bd5;z-index:2147483647;max-height:48vh;'+
+      'display:flex;flex-direction:column;'+
+      'box-sizing:border-box;box-shadow:0 -4px 24px rgba(0,0,0,0.6)';
+
+    var bubble = document.createElement('button');
+    bubble.style.cssText = 'position:fixed;bottom:8px;right:12px;'+
+      'background:rgba(12,18,32,0.95);color:#7ab8f5;border:1px solid #3a7bd5;'+
+      'border-radius:4px;padding:4px 12px;font-size:12px;'+
+      'font-family:"Segoe UI",system-ui,monospace;cursor:pointer;'+
+      'z-index:2147483647;display:none;box-shadow:0 2px 8px rgba(0,0,0,0.5);user-select:none';
+    bubble.textContent = '🔑 Cheat Panel';
+    bubble.onclick = function() { bubble.style.display='none'; panel.style.display='flex'; };
+    document.body.appendChild(bubble);
+
+    var hdr = document.createElement('div');
+    hdr.style.cssText = 'font-weight:bold;color:#7ab8f5;'+
+      'display:flex;align-items:center;justify-content:space-between;'+
+      'flex-shrink:0;padding:10px 16px 8px;box-sizing:border-box';
+    var hspan = document.createElement('span');
+    hspan.textContent = '🔑 Cheat Panel — ' + location.pathname.split('/').pop();
+    var btns = document.createElement('div');
+    btns.style.cssText = 'display:flex;align-items:center;gap:2px';
+    var minbtn = document.createElement('button');
+    minbtn.textContent = '−';
+    minbtn.title = 'Minimize (restore without reloading)';
+    minbtn.style.cssText = 'background:none;border:none;color:#7ab8f5;font-size:18px;cursor:pointer;padding:0 4px;line-height:1';
+    minbtn.onclick = function() { panel.style.display='none'; bubble.style.display=''; };
+    var xbtn = document.createElement('button');
+    xbtn.textContent = '×'; xbtn.title = 'Close (reload to restore)';
+    xbtn.style.cssText = 'background:none;border:none;color:#7ab8f5;font-size:18px;cursor:pointer;padding:0 4px;line-height:1';
+    xbtn.onclick = function() { panel.remove(); bubble.remove(); };
+    btns.appendChild(minbtn); btns.appendChild(xbtn);
+    hdr.appendChild(hspan); hdr.appendChild(btns); panel.appendChild(hdr);
+
+    var body = document.createElement('div');
+    _scrollEl = body;
+    body.style.cssText = 'overflow-y:auto;flex:1 1 auto;min-height:0;'+
+      'padding:0 16px 14px;box-sizing:border-box';
+
+    var tbl = document.createElement('table');
+    tbl.style.cssText = 'border-collapse:collapse;width:100%;margin-bottom:10px';
+    var hrow = tbl.createTHead().insertRow();
+    ['Parameter','Type/Values','Control','Description'].forEach(function(h) {
+      var th = document.createElement('th');
+      th.textContent = h;
+      th.style.cssText = 'text-align:left;padding:4px 10px;border-bottom:1px solid #1e3050;'+
+        'color:#5a8fc0;font-size:11px;text-transform:uppercase;letter-spacing:.06em;white-space:nowrap;'+
+        'position:sticky;top:0;background:rgba(12,18,32,0.97);z-index:1';
+      hrow.appendChild(th);
+    });
+    var tbody = tbl.createTBody();
+    CHEAT_DEFS.forEach(function(d) {
+      var row = tbody.insertRow(), isSet = _cpQ.has(d.name);
+      row.style.cssText = 'border-bottom:1px solid #131f30;'+
+        (isSet ? 'background:rgba(58,123,213,0.08)' : '');
+      var nc = row.insertCell();
+      nc.style.cssText = 'padding:5px 10px;font-weight:bold;font-size:12px;'+
+        'color:'+(isSet?'#a8d4ff':'#7fa8d0')+';white-space:nowrap;font-family:monospace';
+      nc.textContent = d.name;
+      var tc = row.insertCell();
+      tc.style.cssText = 'padding:5px 10px;color:#5a7a90;font-size:11px;font-family:monospace';
+      tc.textContent = typeLabel(d);
+      var cc = row.insertCell();
+      cc.style.cssText = 'padding:4px 10px;white-space:nowrap';
+      cc.appendChild(makeControl(d));
+      var dc = row.insertCell();
+      dc.style.cssText = 'padding:5px 10px;color:#8aa0b0;font-size:12px';
+      dc.textContent = (d.desc||'')+(d['default']!==undefined?' (default: '+d['default']+')':'');
+    });
+    body.appendChild(tbl);
+
+    var urlBox = document.createElement('div');
+    urlBox.style.cssText = 'background:#080d1a;border:1px solid #1e3050;border-radius:4px;'+
+      'padding:7px 12px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap';
+    var ulbl = document.createElement('span');
+    ulbl.style.cssText = 'color:#5a8fc0;font-size:11px;text-transform:uppercase;'+
+      'letter-spacing:.06em;white-space:nowrap;flex-shrink:0';
+    ulbl.textContent = 'Embed URL:';
+    var ulink = document.createElement('a');
+    ulink.style.cssText = 'color:#5fba7d;word-break:break-all;font-size:12px;'+
+      'font-family:monospace;text-decoration:none';
+    ulink.href = buildCleanUrl({}); ulink.textContent = buildCleanUrl({});
+    ulink.onclick = function(e) { e.preventDefault(); go(buildCheatUrl({})); };
+    var cpybtn = document.createElement('button');
+    cpybtn.textContent = 'copy';
+    cpybtn.style.cssText = 'background:#1a3050;color:#7ab8f5;border:1px solid #2a4a70;'+
+      'border-radius:3px;padding:2px 8px;font-size:11px;cursor:pointer;'+
+      'white-space:nowrap;flex-shrink:0;margin-left:4px';
+    cpybtn.onclick = function() {
+      navigator.clipboard && navigator.clipboard.writeText(buildCleanUrl({}));
+      cpybtn.textContent = '✓ copied';
+      setTimeout(function() { cpybtn.textContent = 'copy'; }, 1500);
+    };
+    urlBox.appendChild(ulbl); urlBox.appendChild(ulink); urlBox.appendChild(cpybtn);
+    body.appendChild(urlBox);
+    panel.appendChild(body);
+    document.body.appendChild(panel);
+
+    try {
+      var savedScroll = sessionStorage.getItem(SCROLL_KEY);
+      if (savedScroll !== null) body.scrollTop = parseFloat(savedScroll) || 0;
+    } catch (e) {}
+  }
+  render();
+})();
+</script>
+</body>
+</html>
