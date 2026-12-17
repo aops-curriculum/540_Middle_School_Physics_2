@@ -50,13 +50,15 @@ const X = () => ({ k: 'R', r: null });
 const S = (...a) => ({ k: 'S', a });
 const P = (...a) => ({ k: 'P', a });
 function req(n, x) {
-  if (n.k === 'R') return n.r == null ? x : n.r;
+  if (n.k === 'R') return n.r == null ? (Array.isArray(x) ? x[n.slot] : x) : n.r;
   const v = n.a.map(c => req(c, x));
   return n.k === 'S' ? v.reduce((p, q) => p + q, 0) : 1 / v.reduce((p, q) => p + 1 / q, 0);
 }
 function fmt(v) { return isFinite(v) ? String(+v.toPrecision(6)) : ''; }
+function numberSlots(n, acc) { if (n.k === 'R') { if (n.r == null) n.slot = acc.n++; } else n.a.forEach(c => numberSlots(c, acc)); }
 function checkLevels(levels) {
   levels.forEach((lv, i) => {
+    numberSlots(lv.t, { n: 0 });
     if (lv.V) lv.target = lv.V / lv.I;
     const got = lv.ask === 'req' ? req(lv.t) : req(lv.t, lv.x);
     if (lv.ask === 'req') lv.target = got;
@@ -81,15 +83,18 @@ function drawNode(n, x, y, w, th, o) {
     ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
     if (n.r == null) {
       const solved = o.solvedVal != null;
-      ctx.fillStyle = solved ? th.ok : th.unk;
+      const sv = solved ? (Array.isArray(o.solvedVal) ? o.solvedVal[n.slot] : o.solvedVal) : null;
+      const picked = o.vals && o.vals[n.slot] != null ? o.vals[n.slot] : null;
+      ctx.fillStyle = solved ? th.ok : picked != null ? th.pick : th.unk;
       ctx.font = 'bold 20px ' + th.font;
-      ctx.fillText(solved ? fmt(o.solvedVal) + ' Ω' : '?', cx, y - 17);
+      ctx.fillText(solved ? fmt(sv) + ' Ω' : picked != null ? picked + ' Ω' : '?', cx, y - 17);
+      if (o.slotPos) o.slotPos.push({ slot: n.slot, x: cx, y });
       if (!solved) {
         ctx.save(); ctx.strokeStyle = th.unk; ctx.lineWidth = 1.5; ctx.setLineDash([5, 5]);
         ctx.strokeRect(cx - L - 6, y - 14, 2 * L + 12, 28); ctx.setLineDash([]); ctx.restore();
       }
     } else {
-      ctx.fillStyle = th.text; ctx.font = 'bold 17px ' + th.font;
+      ctx.fillStyle = n.hl ? th.ok : th.text; ctx.font = 'bold 17px ' + th.font;
       ctx.fillText(n.r + ' Ω', cx, y - 17);
     }
     return;
@@ -97,7 +102,7 @@ function drawNode(n, x, y, w, th, o) {
   if (n.k === 'S') {
     const ex = (w - n.sz.w) / n.a.length; let cx = x;
     for (const c of n.a) { drawNode(c, cx, y, c.sz.w + ex, th, o); cx += c.sz.w + ex; }
-    o.boxes.push({ k: 'S', x: x + 7, y: y - n.sz.h / 2 + 4, w: w - 14, h: n.sz.h - 8 });
+    o.boxes.push({ flag: n.box, k: 'S', x: x + 7, y: y - n.sz.h / 2 + 4, w: w - 14, h: n.sz.h - 8 });
   } else {
     let top = y - n.sz.h / 2; const ys = [];
     for (const c of n.a) { const yc = top + c.sz.h / 2; ys.push(yc); drawNode(c, x + 30, yc, w - 60, th, o); top += c.sz.h; }
@@ -105,7 +110,7 @@ function drawNode(n, x, y, w, th, o) {
     seg(x + 30, ys[0], x + 30, ys[ys.length - 1]); seg(x + w - 30, ys[0], x + w - 30, ys[ys.length - 1]);
     ctx.fillStyle = th.wire;
     for (const px of [x + 30, x + w - 30]) { ctx.beginPath(); ctx.arc(px, y, 4, 0, 7); ctx.fill(); }
-    o.boxes.push({ k: 'P', x: x + 14, y: y - n.sz.h / 2 + 1, w: w - 28, h: n.sz.h - 2 });
+    o.boxes.push({ flag: n.box, k: 'P', x: x + 14, y: y - n.sz.h / 2 + 1, w: w - 28, h: n.sz.h - 2 });
   }
 }
 function drawNet(tree, bx, th, o) {
@@ -121,8 +126,11 @@ function drawNet(tree, bx, th, o) {
   drawNode(tree, x0 + 35, 0, tree.sz.w, th, o);
   ctx.strokeStyle = th.wire; ctx.fillStyle = th.panel;
   for (const px of [x0 + 5, tw / 2 - 5]) { ctx.beginPath(); ctx.arc(px, 0, 5, 0, 7); ctx.fill(); ctx.stroke(); }
-  if (o.goggles) {
+  if (o.slotPos) o.slotRects = o.slotPos.map(q => ({ slot: q.slot, x: bx.x + bx.w / 2 + s * (q.x - 42),
+    y: bx.y + bx.h / 2 + 6 + s * (q.y - 42), w: 84 * s, h: 64 * s }));
+  {
     for (const b of o.boxes) {
+      if (!o.goggles && !b.flag) continue;
       const col = b.k === 'S' ? '#3498db' : '#e67e22';
       ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.setLineDash([5, 5]);
       ctx.globalAlpha = 0.12; ctx.fillStyle = col; ctx.fillRect(b.x, b.y, b.w, b.h);
@@ -161,10 +169,10 @@ function button(b, label, th, on) {
 }
 
 const LIGHT = { bg: '#f0f0f0', panel: '#ffffff', edge: '#cfcfcf', wire: '#222', text: '#333', dim: '#666',
-  unk: '#e74c3c', ok: '#2e9e4f', key: '#ffffff', keyEdge: '#bdbdbd', keyText: '#333', opKey: '#dfe9f5',
+  unk: '#e74c3c', ok: '#2e9e4f', pick: '#2471b5', key: '#ffffff', keyEdge: '#bdbdbd', keyText: '#333', opKey: '#dfe9f5',
   disp: '#ffffff', font: 'Arial, sans-serif' };
 const DARK = { bg: '#12142b', panel: '#1d2145', edge: '#4a5296', wire: '#e8ecff', text: '#ffffff', dim: '#b4b9d8',
-  unk: '#ff6b5e', ok: '#6fe08a', key: '#2a2f5c', keyEdge: '#5a63b0', keyText: '#ffffff', opKey: '#3d4488',
+  unk: '#ff6b5e', ok: '#6fe08a', pick: '#7ab8f5', key: '#2a2f5c', keyEdge: '#5a63b0', keyText: '#ffffff', opKey: '#3d4488',
   disp: '#0b0d1e', font: '"Courier New", monospace' };
 
 // ── Number pad; with calc = true it is also a four-function calculator with a 1/x key ──
@@ -227,7 +235,7 @@ class Pad {
     rrect(this.x, this.y, this.w, 36, 4); ctx.fill(); ctx.stroke();
     ctx.textBaseline = 'middle'; ctx.textAlign = 'right';
     ctx.fillStyle = this.cur ? (locked ? th.ok : th.text) : th.dim; ctx.font = 'bold 20px ' + th.font;
-    ctx.fillText((this.cur || '') + ' Ω', this.x + this.w - 10, this.y + 19);
+    ctx.fillText((this.cur || '') + (this.unit == null ? ' Ω' : this.unit), this.x + this.w - 10, this.y + 19);
     if (this.op != null) {
       ctx.textAlign = 'left'; ctx.fillStyle = th.dim; ctx.font = 'bold 14px ' + th.font;
       ctx.fillText(fmt(this.acc) + ' ' + this.op, this.x + 8, this.y + 19);
@@ -242,66 +250,137 @@ class Pad {
   }
 }
 
+// ── Worked steps: collapse one series or parallel group at a time ──
+function cloneNet(n, x) {
+  if (n.k === 'R') return { k: 'R', r: n.r == null ? (Array.isArray(x) ? x[n.slot] : x) : n.r, hl: n.r == null };
+  return { k: n.k, a: n.a.map(c => cloneNet(c, x)) };
+}
+function findGroup(n) {
+  if (n.k === 'R') return null;
+  for (const c of n.a) { const g = findGroup(c); if (g) return g; }
+  return n.a.every(c => c.k === 'R') ? n : null;
+}
+function solveSteps(lv, x) {
+  const t = cloneNet(lv.t, x), out = [];
+  while (t.k !== 'R') {
+    const g = findGroup(t), vals = g.a.map(c => c.r), r = +fmt(req(g));
+    let cap;
+    if (g.k === 'S') cap = 'Series resistances add: ' + vals.join(' Ω + ') + ' Ω = ' + r + ' Ω.';
+    else if (vals.every(v => v === vals[0])) {
+      cap = (vals.length === 2 ? 'Two' : 'Three') + ' identical ' + vals[0] + ' Ω resistors in parallel have ' +
+        (vals.length === 2 ? 'twice' : 'three times') + ' the conductance of one, so their equivalent resistance is ' + r + ' Ω.';
+    } else {
+      const G = +vals.reduce((p, v) => p + 1 / v, 0).toPrecision(4);
+      cap = 'Parallel conductances add: ' + vals.map(v => '1/(' + v + ' Ω)').join(' + ') + ' = ' + G + ' S. The equivalent resistance is 1/(' + G + ' S) = ' + r + ' Ω.';
+    }
+    g.box = true;
+    out.push({ t: JSON.parse(JSON.stringify(t)), cap });
+    g.k = 'R'; g.r = r; g.hl = true; delete g.a; delete g.box;
+  }
+  out.push({ t, cap: 'The whole network is equivalent to ' + t.r + ' Ω.' +
+    (lv.V ? ' A ' + lv.V + ' V battery drives ' + lv.V + ' V / ' + t.r + ' Ω = ' + lv.I + ' A through it.' : '') });
+  return out;
+}
+
 // ── One puzzle: network on the left, what it must be equivalent to on the right ──
+// ask:'req' type the equivalent resistance; 'miss' type the missing resistor; 'build' pick spare parts for the empty slots
 class Puzzle {
   constructor(lv, th, o) {
     this.lv = lv; this.th = th; this.o = o || {};
+    this.build = lv.ask === 'build';
     this.pad = new Pad(520, 350, 260, !!this.o.calc);
+    if (this.build) this.pad.unit = '';
+    this.showPad = !this.build || !!this.o.calc;
+    this.fill = this.build ? lv.x.map(() => null) : null;
+    this.slotRects = [];
     this.tries = 0; this.solved = false; this.msg = ''; this.msgCol = th.dim; this.hint = false; this.gog = false;
+    this.steps = null; this.stepI = -1; this.solvedX = null;
     this.bCheck = { x: 520, y: 546, w: 260, h: 40 };
     this.bHint = { x: 20, y: 550, w: 80, h: 36 };
     this.bGog = { x: 110, y: 550, w: 110, h: 36 };
+    this.bSteps = { x: 20, y: 550, w: 170, h: 36 };
     this.bNext = { x: 300, y: 546, w: 190, h: 40 };
   }
   get ans() { return this.lv.ask === 'req' ? this.lv.target : this.lv.x; }
+  vals() { return this.fill.map(i => i == null ? null : this.lv.parts[i]); }
+  chipRects() { return this.lv.parts.map((p, i) => ({ i, x: 571 + (i % 3) * 68, y: 262 + Math.floor(i / 3) * 36, w: 62, h: 30 })); }
   prompt() {
     const lv = this.lv;
     if (lv.ask === 'req') return 'What single resistor is equivalent to this network?';
+    if (this.build) return 'This network must be equivalent to ' + fmt(lv.target) + ' Ω. Which two spare parts go in the empty slots?';
     if (lv.V) return 'Connected to a ' + lv.V + ' V battery, this network must carry ' + lv.I + ' A. What is the missing resistor?';
     return 'This network must be equivalent to ' + fmt(lv.target) + ' Ω. What is the missing resistor?';
   }
-  check() {
-    if (this.solved) return;
-    const lv = this.lv, th = this.th, v = this.pad.value();
-    if (!isFinite(v) || v <= 0) { this.msg = 'Type a resistance first.'; this.msgCol = th.dim; return; }
-    if (Math.abs(v - this.ans) <= 0.006 * this.ans) {
-      this.solved = true; this.msg = 'Correct!'; this.msgCol = th.ok;
-      this.pad.cur = fmt(this.ans);
-      if (this.o.onSolve) this.o.onSolve(this.tries);
-      return;
-    }
-    this.tries++; this.msgCol = th.unk;
-    if (lv.ask === 'req') this.msg = fmt(v) + ' Ω isn\'t equivalent to this network. Try again.';
-    else if (lv.V) this.msg = 'With ' + fmt(v) + ' Ω there, the current would be ' + fmt(+(lv.V / req(lv.t, v)).toPrecision(3)) + ' A. Try again.';
-    else this.msg = 'With ' + fmt(v) + ' Ω there, the network is equivalent to ' + fmt(+req(lv.t, v).toPrecision(3)) + ' Ω. Try again.';
+  win(x) {
+    this.solved = true; this.msg = 'Correct!'; this.msgCol = this.th.ok; this.solvedX = x;
+    this.steps = solveSteps(this.lv, x); this.stepI = -1; this.gog = false;
+    if (this.o.onSolve) this.o.onSolve(this.tries);
+  }
+  miss(msg) {
+    this.tries++; this.msgCol = this.th.unk; this.msg = msg;
     if (this.tries >= 2) this.hint = true;
     if (this.o.onWrong) this.o.onWrong();
   }
+  check() {
+    if (this.solved) return;
+    const lv = this.lv, th = this.th;
+    if (this.build) {
+      const vals = this.vals();
+      if (vals.some(v => v == null)) { this.msg = 'Fill both slots first.'; this.msgCol = th.dim; return; }
+      const got = req(lv.t, vals);
+      if (Math.abs(got - lv.target) <= 0.006 * lv.target) return this.win(vals);
+      return this.miss('Those two make ' + fmt(+got.toPrecision(3)) + ' Ω. Try again.');
+    }
+    const v = this.pad.value();
+    if (!isFinite(v) || v <= 0) { this.msg = 'Type a resistance first.'; this.msgCol = th.dim; return; }
+    if (Math.abs(v - this.ans) <= 0.006 * this.ans) { this.pad.cur = fmt(this.ans); return this.win(lv.ask === 'req' ? null : this.ans); }
+    if (lv.ask === 'req') this.miss(fmt(v) + ' Ω isn\'t equivalent to this network. Try again.');
+    else if (lv.V) this.miss('With ' + fmt(v) + ' Ω there, the current would be ' + fmt(+(lv.V / req(lv.t, v)).toPrecision(3)) + ' A. Try again.');
+    else this.miss('With ' + fmt(v) + ' Ω there, the network is equivalent to ' + fmt(+req(lv.t, v).toPrecision(3)) + ' Ω. Try again.');
+  }
   click(p) {
-    if (!this.solved) {
-      for (const b of this.pad.rects()) if (inRect(p, b)) { this.pad.press(b.k); if (this.o.onKey) this.o.onKey(); return; }
-      if (inRect(p, this.bCheck)) return this.check();
-    } else if (inRect(p, this.bNext)) { if (this.o.onNext) this.o.onNext(); return; }
+    const tick = () => { if (this.o.onKey) this.o.onKey(); };
+    if (this.solved) {
+      if (inRect(p, this.bNext)) { if (this.o.onNext) this.o.onNext(); }
+      else if (inRect(p, this.bSteps)) { this.stepI = this.stepI >= this.steps.length - 1 ? -1 : this.stepI + 1; tick(); }
+      return;
+    }
+    if (this.build) {
+      for (const c of this.chipRects()) if (inRect(p, c)) {
+        const at = this.fill.indexOf(c.i);
+        if (at >= 0) this.fill[at] = null;
+        else { let e = this.fill.indexOf(null); if (e < 0) e = this.fill.length - 1; this.fill[e] = c.i; }
+        tick(); return;
+      }
+      for (const s of this.slotRects) if (inRect(p, s)) { this.fill[s.slot] = null; tick(); return; }
+    }
+    if (this.showPad) for (const b of this.pad.rects()) if (inRect(p, b)) { this.pad.press(b.k); tick(); return; }
+    if (inRect(p, this.bCheck)) return this.check();
     if (inRect(p, this.bHint)) this.hint = !this.hint;
     if (this.o.goggles && inRect(p, this.bGog)) this.gog = !this.gog;
   }
   key(e) {
     if (e.key === 'Enter') { e.preventDefault(); if (this.solved) { if (this.o.onNext) this.o.onNext(); } else this.check(); return; }
-    if (this.solved) return;
+    if (this.solved || !this.showPad) return;
     const k = this.pad.keyFor(e);
     if (k) { e.preventDefault(); this.pad.press(k); if (this.o.onKey) this.o.onKey(); }
   }
   draw() {
-    const th = this.th, lv = this.lv;
+    const th = this.th, lv = this.lv, stepping = this.solved && this.stepI >= 0;
     for (const b of [{ x: 20, y: 90, w: 470, h: 250 }, { x: 560, y: 90, w: 220, h: 250 }]) {
       ctx.fillStyle = th.panel; ctx.strokeStyle = th.edge; ctx.lineWidth = 1.5;
       rrect(b.x, b.y, b.w, b.h, 8); ctx.fill(); ctx.stroke();
     }
-    drawNet(lv.t, { x: 30, y: 100, w: 450, h: 230 }, th,
-      { goggles: this.gog, solvedVal: this.solved && lv.ask !== 'req' ? this.ans : null });
+    const box = { x: 30, y: 100, w: 450, h: 230 };
+    if (stepping) drawNet(this.steps[this.stepI].t, box, th, {});
+    else {
+      const o = { goggles: this.gog, solvedVal: this.solved && lv.ask !== 'req' ? this.solvedX : null,
+        vals: this.build ? this.vals() : null, slotPos: this.build ? [] : null };
+      drawNet(lv.t, box, th, o);
+      if (this.build) this.slotRects = o.slotRects || [];
+    }
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     if (lv.V) {
-      // battery and the current it must drive
       const cx = 670, cy = 175;
       ctx.strokeStyle = th.wire; ctx.lineCap = 'round';
       ctx.lineWidth = 2.5; seg(cx - 50, cy, cx - 6, cy); seg(cx + 6, cy, cx + 50, cy);
@@ -317,22 +396,41 @@ class Puzzle {
       ctx.fillStyle = th.text; ctx.font = 'bold 40px ' + th.font;
       ctx.fillText('=', 525, 217);
       const eq = lv.ask === 'req' ? X() : R(+fmt(lv.target));
-      drawNet(eq, { x: 570, y: 100, w: 200, h: 200 }, th, { solvedVal: this.solved && lv.ask === 'req' ? this.ans : null });
+      drawNet(eq, { x: 570, y: this.build ? 95 : 100, w: 200, h: this.build ? 120 : 200 }, th,
+        { solvedVal: this.solved && lv.ask === 'req' ? lv.target : null });
       ctx.fillStyle = th.dim; ctx.font = '14px ' + th.font; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText('one equivalent resistor', 670, 312);
+      ctx.fillText('one equivalent resistor', 670, this.build ? 222 : 312);
+      if (this.build) {
+        ctx.fillText('Your spare parts:', 670, 248);
+        for (const c of this.chipRects()) {
+          const used = this.fill.includes(c.i);
+          ctx.fillStyle = used ? th.opKey : th.key; ctx.strokeStyle = used ? th.pick : th.keyEdge; ctx.lineWidth = used ? 2 : 1;
+          rrect(c.x, c.y, c.w, c.h, 4); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = used ? th.dim : th.keyText; ctx.font = 'bold 15px ' + th.font;
+          ctx.fillText(lv.parts[c.i] + ' Ω', c.x + c.w / 2, c.y + c.h / 2 + 1);
+        }
+      }
     }
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = th.text; ctx.font = 'bold 16px ' + th.font;
     let y = 372; y += 21 * wrap(this.prompt(), 20, y, 470, 21) + 8;
     if (this.msg) { ctx.fillStyle = this.msgCol; ctx.font = 'bold 15px ' + th.font; y += 19 * wrap(this.msg, 20, y, 470, 19) + 8; }
-    if (this.hint) { ctx.fillStyle = th.dim; ctx.font = '14px ' + th.font; wrap('Hint: ' + lv.hint, 20, y, 470, 18); }
-    this.pad.draw(th, this.solved);
-    if (!this.solved) button(this.bCheck, 'Check', th);
-    button(this.bHint, 'Hint', th, false);
-    if (this.o.goggles) button(this.bGog, this.gog ? 'Goggles off' : 'Goggles', th, false);
-    if (this.solved) button(this.bNext, this.o.nextLabel || 'Next', th);
+    if (stepping) {
+      ctx.fillStyle = th.text; ctx.font = '14px ' + th.font;
+      wrap('Step ' + (this.stepI + 1) + ' of ' + this.steps.length + '. ' + this.steps[this.stepI].cap, 20, y, 470, 18);
+    } else if (this.hint && !this.solved) { ctx.fillStyle = th.dim; ctx.font = '14px ' + th.font; wrap('Hint: ' + lv.hint, 20, y, 470, 18); }
+    if (this.showPad) this.pad.draw(th, this.solved && !this.build);
+    if (this.solved) {
+      button(this.bNext, this.o.nextLabel || 'Next', th);
+      button(this.bSteps, this.stepI < 0 ? 'Show the steps' : this.stepI < this.steps.length - 1 ? 'Next step' : 'Hide the steps', th, false);
+    } else {
+      button(this.bCheck, 'Check', th);
+      button(this.bHint, 'Hint', th, false);
+      if (this.o.goggles) button(this.bGog, this.gog ? 'Goggles off' : 'Goggles', th, false);
+    }
   }
 }
+canvas.addEventListener('pointerenter', () => { try { window.focus(); } catch (e) {} });
 
 // ── Ten levels. ask:'req' asks for the equivalent resistance; ask:'miss' gives it and asks for X(). ──
 const SERIES = 'These resistors are in series, so their resistances add.';
