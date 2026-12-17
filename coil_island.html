@@ -326,10 +326,46 @@ class Puzzle {
     this.steps = solveSteps(this.lv, x); this.stepI = -1; this.gog = false;
     if (this.o.onSolve) this.o.onSolve(this.tries);
   }
-  miss(msg, warn) {
+  miss(msg, warn, heur) {
+    this.heur = heur || ''; if (this.heur) this.hint = true;
     this.tries++; this.msgCol = this.th.unk; this.msg = msg; this.warn = warn || '';
     if (this.tries >= 2) this.hint = true;
     if (this.o.onWrong) this.o.onWrong();
+  }
+  // Rules of thumb a wrong answer can break: parallel comes out below every branch, series above every piece.
+  heuristic(v) {
+    const lv = this.lv, x = lv.ask === 'req' ? undefined : lv.x, f = q => fmt(+q.toPrecision(4));
+    const PAR = 'Resistors in parallel always have an equivalent resistance smaller than any one branch.';
+    const SER = 'Resistors in series always have an equivalent resistance bigger than any one of them.';
+    if (lv.ask === 'req') {
+      const t = lv.t, direct = t.a.filter(c => c.k === 'R').map(c => c.r);
+      if (t.k === 'P') {
+        const m = direct.length ? Math.min(...direct) : Math.min(...t.a.map(c => req(c)));
+        if (v >= m) return PAR + (direct.length ? ' The ' + f(m) + ' Ω resistor is one branch, so the answer has to be less than ' + f(m) + ' Ω.'
+          : ' The smallest branch here works out to ' + f(m) + ' Ω, so the answer has to be less than that.');
+      }
+      if (t.k === 'S' && direct.length) {
+        const m = Math.max(...direct);
+        if (v <= m) return SER + ' The ' + f(m) + ' Ω resistor is one of them, so the answer has to be more than ' + f(m) + ' Ω.';
+      }
+      return '';
+    }
+    const hasX = n => n.k === 'R' ? n.r == null : n.a.some(hasX);
+    const vals = Array.isArray(v) ? v : null;
+    let node = lv.t, need = lv.target;
+    for (;;) {
+      const i = node.a.findIndex(hasX), c = node.a[i];
+      if (c.k === 'R') break;
+      const others = node.a.filter((_, j) => j !== i);
+      need = node.k === 'S' ? need - others.reduce((p, o) => p + req(o, x), 0)
+        : 1 / (1 / need - others.reduce((p, o) => p + 1 / req(o, x), 0));
+      node = c;
+    }
+    const whole = node === lv.t ? 'The network' : 'The group with the missing resistor';
+    const picks = vals || [v];
+    if (node.k === 'P' && picks.some(p => p <= need)) return PAR + ' ' + whole + ' has to come out to ' + f(need) + ' Ω, so ' + (vals ? 'each spare you pick' : 'the missing resistor') + ' has to be bigger than ' + f(need) + ' Ω.';
+    if (node.k === 'S' && picks.some(p => p >= need)) return SER + ' ' + whole + ' has to come out to ' + f(need) + ' Ω, so ' + (vals ? 'each spare you pick' : 'the missing resistor') + ' has to be less than ' + f(need) + ' Ω.';
+    return '';
   }
   // Recognize common slips: a conductance instead of a resistance, a partial result, parallel resistors added, a power of ten.
   diagnose(v) {
@@ -367,16 +403,16 @@ class Puzzle {
       if (vals.some(v => v == null)) { this.msg = 'Click a spare part for each empty slot first.'; this.msgCol = th.dim; this.warn = ''; return; }
       const got = req(lv.t, vals);
       if (Math.abs(got - lv.target) <= 0.006 * lv.target) return this.win(vals);
-      return this.miss('Those two make ' + fmt(+got.toPrecision(3)) + ' Ω, but you need ' + fmt(lv.target) + ' Ω. Try again.');
+      return this.miss('Those two make ' + fmt(+got.toPrecision(3)) + ' Ω, but you need ' + fmt(lv.target) + ' Ω. Try again.', '', this.heuristic(vals));
     }
     const v = this.pad.value();
     if (!isFinite(v)) { this.msg = 'Type a resistance first.'; this.msgCol = th.dim; this.warn = ''; return; }
-    if (v <= 0) return this.miss('A resistance has to be bigger than zero. Try again.');
+    if (v <= 0) return this.miss('A resistance has to be bigger than zero. Try again.', '', '');
     if (Math.abs(v - this.ans) <= 0.006 * this.ans) { this.pad.cur = fmt(this.ans); return this.win(lv.ask === 'req' ? null : this.ans); }
-    const d = this.diagnose(v);
-    if (lv.ask === 'req') this.miss(fmt(v) + ' Ω isn\'t equivalent to this network. Try again.', d);
-    else if (lv.V) this.miss('With ' + fmt(v) + ' Ω there, the current would be ' + fmt(+(lv.V / req(lv.t, v)).toPrecision(3)) + ' A, not ' + lv.I + ' A. Try again.', d);
-    else this.miss('With ' + fmt(v) + ' Ω there, the network is equivalent to ' + fmt(+req(lv.t, v).toPrecision(3)) + ' Ω, not ' + fmt(lv.target) + ' Ω. Try again.', d);
+    const d = this.diagnose(v), hr = this.heuristic(v);
+    if (lv.ask === 'req') this.miss(fmt(v) + ' Ω isn\'t equivalent to this network. Try again.', d, hr);
+    else if (lv.V) this.miss('With ' + fmt(v) + ' Ω there, the current would be ' + fmt(+(lv.V / req(lv.t, v)).toPrecision(3)) + ' A, not ' + lv.I + ' A. Try again.', d, hr);
+    else this.miss('With ' + fmt(v) + ' Ω there, the network is equivalent to ' + fmt(+req(lv.t, v).toPrecision(3)) + ' Ω, not ' + fmt(lv.target) + ' Ω. Try again.', d, hr);
   }
   click(p) {
     const tick = () => { if (this.o.onKey) this.o.onKey(); };
@@ -489,7 +525,7 @@ class Puzzle {
     if (stepping) {
       ctx.fillStyle = th.text; ctx.font = '14px ' + th.font;
       wrap('Step ' + (this.stepI + 1) + ' of ' + this.steps.length + '. ' + this.steps[this.stepI].cap, 20, y, 470, 17);
-    } else if (this.hint && !this.solved) { ctx.fillStyle = th.dim; ctx.font = '14px ' + th.font; wrap('Hint: ' + lv.hint, 20, y, 470, 17); }
+    } else if (this.hint && !this.solved) { ctx.fillStyle = th.dim; ctx.font = '14px ' + th.font; wrap('Hint: ' + (this.heur ? 'Remember the rule of thumb. ' + this.heur : lv.hint), 20, y, 470, 17); }
     ctx.restore();
     if (this.pad.calc && this.showPad) this.drawTape(th); else this.tapeRects = [];
     if (this.showPad) this.pad.draw(th, this.solved && !this.build);
@@ -588,7 +624,7 @@ const puzzles = [];
 let lastThunder = 0, ferryT = -100;
 const RANKS = [[0, 'Apprentice'], [150, 'Wire Wrangler'], [400, 'Circuit Fixer'], [700, 'Electrician'], [1000, 'Master Electrician']];
 
-const PW = str('pw', 'LIGHTHOUSE');
+const PW = str('pw', 'lighthouse');
 const START = Math.round(num('start', 0));
 let soundOn = bool('sound', true);
 const SAVE_KEY = 'aops_ms2_coil_island';
@@ -1114,7 +1150,7 @@ function draw() {
     ctx.fillStyle = '#fff'; ctx.font = '15px ' + FONT;
     ctx.fillText('The ferry can find the harbor again.', 212, 236);
     ctx.fillText('Rank: ' + RANKS[rank()][1] + ' (' + xp + ' XP)', 212, 264);
-    ctx.fillStyle = '#b4b9d8'; ctx.fillText('Your password is', 212, 312);
+    ctx.fillStyle = '#b4b9d8'; ctx.fillText('Type this password into your homework:', 212, 312);
     ctx.fillStyle = '#0b0d1e'; ctx.fillRect(62, 332, 300, 70); ctx.strokeStyle = '#6fe08a'; ctx.lineWidth = 3; ctx.strokeRect(62, 332, 300, 70);
     ctx.fillStyle = '#6fe08a'; ctx.font = 'bold 36px ' + FONT; ctx.fillText(PW, 212, 369);
     tbtn(bAgain, 'Play again', false);
@@ -1215,7 +1251,7 @@ requestAnimationFrame(frame);
   // ── CONFIGURE: one entry per exposed URL param ──────────────────────────
   var CHEAT_DEFS = [
     {name:'start', type:'number', min:0, max:11, step:1, default:0, desc:'Start at this level; 11 shows the ending; 0 resumes saved progress'},
-    {name:'pw', type:'text', default:'LIGHTHOUSE', desc:'Password shown at the end'},
+    {name:'pw', type:'text', default:'lighthouse', desc:'Password shown at the end'},
     {name:'sound', type:'toggle', default:1, desc:'Music and sound effects on at the start'},
   ];
   var EMBED_KEYS = ['cheat']; // keys stripped from the embeddable URL
