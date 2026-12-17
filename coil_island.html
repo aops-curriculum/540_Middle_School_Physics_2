@@ -351,7 +351,7 @@ class Puzzle {
       if (near(v, req(root, x))) return lv.V
         ? 'That\'s the resistance the whole network needs, V/I. The missing resistor is only one part of the network.'
         : 'That\'s the resistance of the whole network. The missing resistor is only one part of it.';
-      for (const g of groups) if (g.hasX && g.n !== root && near(v, req(g.n, x))) return 'That\'s what the group with the missing resistor must be equivalent to. The missing resistor is only one part of that group.';
+      for (const g of groups) if (g.hasX && g.n !== root && near(v, req(g.n, x))) return 'The group with the missing resistor must be equivalent to that. The missing resistor is only one part of the group.';
     }
     const r = Math.log10(v / ans), n = Math.round(r);
     if (n !== 0 && Math.abs(n) <= 4 && Math.abs(r - n) < 0.003) {
