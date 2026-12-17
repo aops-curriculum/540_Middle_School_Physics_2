@@ -169,16 +169,16 @@ function button(b, label, th, on) {
 }
 
 const LIGHT = { bg: '#f0f0f0', panel: '#ffffff', edge: '#cfcfcf', wire: '#222', text: '#333', dim: '#666',
-  unk: '#e74c3c', ok: '#2e9e4f', pick: '#2471b5', key: '#ffffff', keyEdge: '#bdbdbd', keyText: '#333', opKey: '#dfe9f5',
+  unk: '#e74c3c', ok: '#2e9e4f', pick: '#2471b5', warn: '#b9660a', key: '#ffffff', keyEdge: '#bdbdbd', keyText: '#333', opKey: '#dfe9f5',
   disp: '#ffffff', font: 'Arial, sans-serif' };
 const DARK = { bg: '#12142b', panel: '#1d2145', edge: '#4a5296', wire: '#e8ecff', text: '#ffffff', dim: '#b4b9d8',
-  unk: '#ff6b5e', ok: '#6fe08a', pick: '#7ab8f5', key: '#2a2f5c', keyEdge: '#5a63b0', keyText: '#ffffff', opKey: '#3d4488',
+  unk: '#ff6b5e', ok: '#6fe08a', pick: '#7ab8f5', warn: '#ffb74d', key: '#2a2f5c', keyEdge: '#5a63b0', keyText: '#ffffff', opKey: '#3d4488',
   disp: '#0b0d1e', font: '"Courier New", monospace' };
 
 // ── Number pad; with calc = true it is also a four-function calculator with a 1/x key ──
 function applyOp(a, op, b) { return op === '+' ? a + b : op === '−' ? a - b : op === '×' ? a * b : a / b; }
 class Pad {
-  constructor(x, y, w, calc) { this.x = x; this.y = y; this.w = w; this.calc = calc; this.reset(); }
+  constructor(x, y, w, calc) { this.x = x; this.y = y; this.w = w; this.calc = calc; this.hist = []; this.reset(); }
   reset() { this.cur = ''; this.acc = null; this.op = null; this.fresh = false; this.justOp = false; }
   rects() {
     const rows = this.calc
@@ -193,6 +193,8 @@ class Pad {
     });
     return out;
   }
+  log(s, v) { this.hist.push({ s, v }); }
+  use(v) { this.cur = fmt(v); this.fresh = true; this.justOp = false; }
   press(k) {
     if ((k >= '0' && k <= '9' && k.length === 1) || k === '.') {
       if (this.fresh) { this.cur = ''; this.fresh = false; }
@@ -205,19 +207,27 @@ class Pad {
     else if (!this.calc) return;
     else if (k === '1/x') {
       const v = parseFloat(this.cur);
-      if (isFinite(v) && v !== 0) { this.cur = fmt(1 / v); this.fresh = true; this.justOp = false; }
+      if (isFinite(v) && v !== 0) { const r = 1 / v; this.log('1/' + fmt(v) + ' = ' + fmt(r), r); this.use(r); }
     } else if (k === '=') this.evaluate();
     else {
       if (this.justOp) { this.op = k; return; }
       const v = parseFloat(this.cur);
       if (!isFinite(v)) return;
-      this.acc = (this.op != null && this.acc != null) ? applyOp(this.acc, this.op, v) : v;
+      if (this.op != null && this.acc != null) {
+        const r = applyOp(this.acc, this.op, v);
+        this.log(fmt(this.acc) + ' ' + this.op + ' ' + fmt(v) + ' = ' + fmt(r), r);
+        this.acc = r;
+      } else this.acc = v;
       this.op = k; this.cur = fmt(this.acc); this.fresh = true; this.justOp = true;
     }
   }
   evaluate() {
     const v = parseFloat(this.cur);
-    if (this.op != null && this.acc != null && isFinite(v) && !this.justOp) this.cur = fmt(applyOp(this.acc, this.op, v));
+    if (this.op != null && this.acc != null && isFinite(v) && !this.justOp) {
+      const r = applyOp(this.acc, this.op, v);
+      this.log(fmt(this.acc) + ' ' + this.op + ' ' + fmt(v) + ' = ' + fmt(r), r);
+      this.cur = fmt(r);
+    }
     this.acc = null; this.op = null; this.fresh = true; this.justOp = false;
   }
   value() { if (this.op != null) this.evaluate(); return parseFloat(this.cur); }
@@ -288,22 +298,22 @@ class Puzzle {
   constructor(lv, th, o) {
     this.lv = lv; this.th = th; this.o = o || {};
     this.build = lv.ask === 'build';
-    this.pad = new Pad(520, 350, 260, !!this.o.calc);
+    this.pad = new Pad(520, 380, 260, !!this.o.calc);
     if (this.build) this.pad.unit = '';
     this.showPad = !this.build || !!this.o.calc;
     this.fill = this.build ? lv.x.map(() => null) : null;
-    this.slotRects = [];
-    this.tries = 0; this.solved = false; this.msg = ''; this.msgCol = th.dim; this.hint = false; this.gog = false;
+    this.slotRects = []; this.tapeRects = [];
+    this.tries = 0; this.solved = false; this.msg = ''; this.warn = ''; this.msgCol = th.dim; this.hint = false; this.gog = false;
     this.steps = null; this.stepI = -1; this.solvedX = null;
-    this.bCheck = { x: 520, y: 546, w: 260, h: 40 };
+    this.bCheck = { x: 300, y: 546, w: 190, h: 40 };
     this.bHint = { x: 20, y: 550, w: 80, h: 36 };
-    this.bGog = { x: 110, y: 550, w: 110, h: 36 };
+    this.bGog = { x: 110, y: 550, w: 130, h: 36 };
     this.bSteps = { x: 20, y: 550, w: 170, h: 36 };
     this.bNext = { x: 300, y: 546, w: 190, h: 40 };
   }
   get ans() { return this.lv.ask === 'req' ? this.lv.target : this.lv.x; }
   vals() { return this.fill.map(i => i == null ? null : this.lv.parts[i]); }
-  chipRects() { return this.lv.parts.map((p, i) => ({ i, x: 571 + (i % 3) * 68, y: 262 + Math.floor(i / 3) * 36, w: 62, h: 30 })); }
+  chipRects() { return this.lv.parts.map((p, i) => ({ i, x: 571 + (i % 3) * 68, y: 210 + Math.floor(i / 3) * 34, w: 62, h: 28 })); }
   prompt() {
     const lv = this.lv;
     if (lv.ask === 'req') return 'What single resistor is equivalent to this network?';
@@ -312,31 +322,61 @@ class Puzzle {
     return 'This network must be equivalent to ' + fmt(lv.target) + ' Ω. What is the missing resistor?';
   }
   win(x) {
-    this.solved = true; this.msg = 'Correct!'; this.msgCol = this.th.ok; this.solvedX = x;
+    this.solved = true; this.msg = 'Correct!'; this.warn = ''; this.msgCol = this.th.ok; this.solvedX = x;
     this.steps = solveSteps(this.lv, x); this.stepI = -1; this.gog = false;
     if (this.o.onSolve) this.o.onSolve(this.tries);
   }
-  miss(msg) {
-    this.tries++; this.msgCol = this.th.unk; this.msg = msg;
+  miss(msg, warn) {
+    this.tries++; this.msgCol = this.th.unk; this.msg = msg; this.warn = warn || '';
     if (this.tries >= 2) this.hint = true;
     if (this.o.onWrong) this.o.onWrong();
+  }
+  // Recognize common slips: a conductance instead of a resistance, a partial result, parallel resistors added, a power of ten.
+  diagnose(v) {
+    const lv = this.lv, ans = this.ans, x = lv.ask === 'req' ? undefined : lv.x;
+    const near = (a, b) => isFinite(a) && isFinite(b) && b !== 0 && Math.abs(a - b) <= 0.006 * Math.abs(b);
+    const groups = [];
+    const walk = n => { if (n.k === 'R') return n.r == null; let h = false; n.a.forEach(c => { if (walk(c)) h = true; }); groups.push({ n, hasX: h }); return h; };
+    walk(lv.t);
+    const root = lv.t, G = n => n.a.reduce((p, c) => p + 1 / req(c, x), 0);
+    const sumAll = n => n.k === 'R' ? (n.r == null ? x : n.r) : n.a.reduce((p, c) => p + sumAll(c), 0);
+    const COND = 'That looks like a conductance (in siemens), not a resistance. Take 1 divided by it to get the resistance.';
+    if (lv.V && near(v, lv.I / lv.V)) return 'Check Ohm\'s law: resistance is voltage divided by current, R = V/I.';
+    if (near(v, 1 / ans)) return COND;
+    for (const g of groups) if (g.n.k === 'P' && near(v, G(g.n))) return COND;
+    if (lv.ask === 'req') {
+      for (const g of groups) if (g.n !== root && near(v, req(g.n))) return 'That\'s the equivalent resistance of only part of the network. Keep simplifying until one resistor is left.';
+      if (groups.some(g => g.n.k === 'P') && near(v, sumAll(root))) return 'It looks like you added resistors that are in parallel. Only resistances in series add.';
+    } else {
+      if (near(v, req(root, x))) return lv.V
+        ? 'That\'s the resistance the whole network needs, V/I. The missing resistor is only one part of the network.'
+        : 'That\'s the resistance of the whole network. The missing resistor is only one part of it.';
+      for (const g of groups) if (g.hasX && g.n !== root && near(v, req(g.n, x))) return 'That\'s what the group with the missing resistor must be equivalent to. The missing resistor is only one part of that group.';
+    }
+    const r = Math.log10(v / ans), n = Math.round(r);
+    if (n !== 0 && Math.abs(n) <= 4 && Math.abs(r - n) < 0.003) {
+      return 'Your answer is ' + Math.pow(10, Math.abs(n)) + ' times too ' + (n > 0 ? 'big' : 'small') + '. Check for a dropped zero or a misplaced decimal point.';
+    }
+    return '';
   }
   check() {
     if (this.solved) return;
     const lv = this.lv, th = this.th;
     if (this.build) {
       const vals = this.vals();
-      if (vals.some(v => v == null)) { this.msg = 'Fill both slots first.'; this.msgCol = th.dim; return; }
+      if (vals.some(v => v == null)) { this.msg = 'Click a spare part for each empty slot first.'; this.msgCol = th.dim; this.warn = ''; return; }
       const got = req(lv.t, vals);
       if (Math.abs(got - lv.target) <= 0.006 * lv.target) return this.win(vals);
-      return this.miss('Those two make ' + fmt(+got.toPrecision(3)) + ' Ω. Try again.');
+      return this.miss('Those two make ' + fmt(+got.toPrecision(3)) + ' Ω, but you need ' + fmt(lv.target) + ' Ω. Try again.');
     }
     const v = this.pad.value();
-    if (!isFinite(v) || v <= 0) { this.msg = 'Type a resistance first.'; this.msgCol = th.dim; return; }
+    if (!isFinite(v)) { this.msg = 'Type a resistance first.'; this.msgCol = th.dim; this.warn = ''; return; }
+    if (v <= 0) return this.miss('A resistance has to be bigger than zero. Try again.');
     if (Math.abs(v - this.ans) <= 0.006 * this.ans) { this.pad.cur = fmt(this.ans); return this.win(lv.ask === 'req' ? null : this.ans); }
-    if (lv.ask === 'req') this.miss(fmt(v) + ' Ω isn\'t equivalent to this network. Try again.');
-    else if (lv.V) this.miss('With ' + fmt(v) + ' Ω there, the current would be ' + fmt(+(lv.V / req(lv.t, v)).toPrecision(3)) + ' A. Try again.');
-    else this.miss('With ' + fmt(v) + ' Ω there, the network is equivalent to ' + fmt(+req(lv.t, v).toPrecision(3)) + ' Ω. Try again.');
+    const d = this.diagnose(v);
+    if (lv.ask === 'req') this.miss(fmt(v) + ' Ω isn\'t equivalent to this network. Try again.', d);
+    else if (lv.V) this.miss('With ' + fmt(v) + ' Ω there, the current would be ' + fmt(+(lv.V / req(lv.t, v)).toPrecision(3)) + ' A, not ' + lv.I + ' A. Try again.', d);
+    else this.miss('With ' + fmt(v) + ' Ω there, the network is equivalent to ' + fmt(+req(lv.t, v).toPrecision(3)) + ' Ω, not ' + fmt(lv.target) + ' Ω. Try again.', d);
   }
   click(p) {
     const tick = () => { if (this.o.onKey) this.o.onKey(); };
@@ -354,6 +394,7 @@ class Puzzle {
       }
       for (const s of this.slotRects) if (inRect(p, s)) { this.fill[s.slot] = null; tick(); return; }
     }
+    for (const t of this.tapeRects) if (inRect(p, t)) { this.pad.use(t.v); tick(); return; }
     if (this.showPad) for (const b of this.pad.rects()) if (inRect(p, b)) { this.pad.press(b.k); tick(); return; }
     if (inRect(p, this.bCheck)) return this.check();
     if (inRect(p, this.bHint)) this.hint = !this.hint;
@@ -365,13 +406,35 @@ class Puzzle {
     const k = this.pad.keyFor(e);
     if (k) { e.preventDefault(); this.pad.press(k); if (this.o.onKey) this.o.onKey(); }
   }
+  drawTape(th) {
+    const b = { x: 520, y: 296, w: 260, h: 78 };
+    ctx.fillStyle = th.disp; ctx.strokeStyle = th.keyEdge; ctx.lineWidth = 1;
+    rrect(b.x, b.y, b.w, b.h, 4); ctx.fill(); ctx.stroke();
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    this.tapeRects = [];
+    const h = this.pad.hist;
+    if (!h.length) {
+      ctx.fillStyle = th.dim; ctx.font = '12px ' + th.font;
+      ['Your calculations show up here.', 'To work out 1/40 + 1/10, press', '4 0 1/x + 1 0 1/x ='].forEach((s, j) => ctx.fillText(s, b.x + 8, b.y + 20 + j * 19));
+      return;
+    }
+    ctx.fillStyle = th.dim; ctx.font = '11px ' + th.font;
+    ctx.fillText('History (click a line to reuse it)', b.x + 8, b.y + 14);
+    const show = h.slice(-3);
+    show.forEach((e, j) => {
+      const y = b.y + 33 + j * 18, last = j === show.length - 1;
+      ctx.fillStyle = last ? th.text : th.dim; ctx.font = (last ? 'bold ' : '') + '14px ' + th.font;
+      ctx.fillText(e.s, b.x + 8, y);
+      this.tapeRects.push({ x: b.x, y: y - 14, w: b.w, h: 18, v: e.v });
+    });
+  }
   draw() {
     const th = this.th, lv = this.lv, stepping = this.solved && this.stepI >= 0;
-    for (const b of [{ x: 20, y: 90, w: 470, h: 250 }, { x: 560, y: 90, w: 220, h: 250 }]) {
+    for (const b of [{ x: 20, y: 88, w: 470, h: 200 }, { x: 560, y: 88, w: 220, h: 200 }]) {
       ctx.fillStyle = th.panel; ctx.strokeStyle = th.edge; ctx.lineWidth = 1.5;
       rrect(b.x, b.y, b.w, b.h, 8); ctx.fill(); ctx.stroke();
     }
-    const box = { x: 30, y: 100, w: 450, h: 230 };
+    const box = { x: 30, y: 94, w: 450, h: 186 };
     if (stepping) drawNet(this.steps[this.stepI].t, box, th, {});
     else {
       const o = { goggles: this.gog, solvedVal: this.solved && lv.ask !== 'req' ? this.solvedX : null,
@@ -381,27 +444,27 @@ class Puzzle {
     }
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     if (lv.V) {
-      const cx = 670, cy = 175;
+      const cx = 670, cy = 146;
       ctx.strokeStyle = th.wire; ctx.lineCap = 'round';
       ctx.lineWidth = 2.5; seg(cx - 50, cy, cx - 6, cy); seg(cx + 6, cy, cx + 50, cy);
       ctx.lineWidth = 3; seg(cx - 6, cy - 22, cx - 6, cy + 22);
       ctx.lineWidth = 6; seg(cx + 6, cy - 11, cx + 6, cy + 11);
       ctx.fillStyle = th.text; ctx.font = 'bold 20px ' + th.font;
-      ctx.fillText(lv.V + ' V battery', cx, cy + 55);
-      ctx.fillText('current: ' + lv.I + ' A', cx, cy + 88);
+      ctx.fillText(lv.V + ' V battery', cx, cy + 50);
+      ctx.fillText('current: ' + lv.I + ' A', cx, cy + 80);
       ctx.fillStyle = th.dim; ctx.font = '14px ' + th.font;
-      ctx.fillText('connected to a', cx, 122);
-      ctx.fillStyle = th.text; ctx.font = 'bold 30px ' + th.font; ctx.fillText('+', 525, 217);
+      ctx.fillText('connected to a', cx, 106);
+      ctx.fillStyle = th.text; ctx.font = 'bold 30px ' + th.font; ctx.fillText('+', 525, 188);
     } else {
       ctx.fillStyle = th.text; ctx.font = 'bold 40px ' + th.font;
-      ctx.fillText('=', 525, 217);
+      ctx.fillText('=', 525, 188);
       const eq = lv.ask === 'req' ? X() : R(+fmt(lv.target));
-      drawNet(eq, { x: 570, y: this.build ? 95 : 100, w: 200, h: this.build ? 120 : 200 }, th,
+      drawNet(eq, this.build ? { x: 570, y: 86, w: 200, h: 84 } : { x: 570, y: 92, w: 200, h: 150 }, th,
         { solvedVal: this.solved && lv.ask === 'req' ? lv.target : null });
       ctx.fillStyle = th.dim; ctx.font = '14px ' + th.font; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText('one equivalent resistor', 670, this.build ? 222 : 312);
+      ctx.fillText('one equivalent resistor', 670, this.build ? 176 : 262);
       if (this.build) {
-        ctx.fillText('Your spare parts:', 670, 248);
+        ctx.fillText('Your spare parts:', 670, 196);
         for (const c of this.chipRects()) {
           const used = this.fill.includes(c.i);
           ctx.fillStyle = used ? th.opKey : th.key; ctx.strokeStyle = used ? th.pick : th.keyEdge; ctx.lineWidth = used ? 2 : 1;
@@ -411,14 +474,24 @@ class Puzzle {
         }
       }
     }
+    // left column: question, what to press, feedback, hint or worked steps
+    ctx.save(); ctx.beginPath(); ctx.rect(0, 296, 505, 246); ctx.clip();
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = th.text; ctx.font = 'bold 16px ' + th.font;
-    let y = 372; y += 21 * wrap(this.prompt(), 20, y, 470, 21) + 8;
-    if (this.msg) { ctx.fillStyle = this.msgCol; ctx.font = 'bold 15px ' + th.font; y += 19 * wrap(this.msg, 20, y, 470, 19) + 8; }
+    let y = 316; y += 20 * wrap(this.prompt(), 20, y, 470, 20) + 4;
+    ctx.fillStyle = th.pick; ctx.font = 'bold 14px ' + th.font;
+    const how = this.solved ? 'Press Enter or click "' + (this.o.nextLabel || 'Next') + '" to go on.'
+      : this.build ? 'Click two spare parts, then press Enter or click Check.'
+      : 'Type your answer, then press Enter or click Check.';
+    y += 18 * wrap(how, 20, y, 470, 18) + 8;
+    if (this.msg) { ctx.fillStyle = this.msgCol; ctx.font = 'bold 15px ' + th.font; y += 19 * wrap(this.msg, 20, y, 470, 19) + 6; }
+    if (this.warn) { ctx.fillStyle = th.warn; ctx.font = 'bold 14px ' + th.font; y += 18 * wrap('Watch out: ' + this.warn, 20, y, 470, 18) + 6; }
     if (stepping) {
       ctx.fillStyle = th.text; ctx.font = '14px ' + th.font;
-      wrap('Step ' + (this.stepI + 1) + ' of ' + this.steps.length + '. ' + this.steps[this.stepI].cap, 20, y, 470, 18);
-    } else if (this.hint && !this.solved) { ctx.fillStyle = th.dim; ctx.font = '14px ' + th.font; wrap('Hint: ' + lv.hint, 20, y, 470, 18); }
+      wrap('Step ' + (this.stepI + 1) + ' of ' + this.steps.length + '. ' + this.steps[this.stepI].cap, 20, y, 470, 17);
+    } else if (this.hint && !this.solved) { ctx.fillStyle = th.dim; ctx.font = '14px ' + th.font; wrap('Hint: ' + lv.hint, 20, y, 470, 17); }
+    ctx.restore();
+    if (this.pad.calc && this.showPad) this.drawTape(th); else this.tapeRects = [];
     if (this.showPad) this.pad.draw(th, this.solved && !this.build);
     if (this.solved) {
       button(this.bNext, this.o.nextLabel || 'Next', th);
@@ -490,19 +563,28 @@ const CHEST_TEXT = {
 CHEST_TEXT.parts3 = ['A crate of spare resistors! You take a 4 Ω, a 6 Ω, a 9 Ω, and a 10 Ω.'];
 CHEST_TEXT.parts8 = ['Another crate of spares! You take a 5 Ω, a 12 Ω, two 20 Ω, and a 40 Ω.'];
 // villager at each fuse box: [role, what they say when you arrive, shirt, hair]
+// villager at each fuse box. head: short, long, bun, ponytail, afro, scarf, beard. low: pants or skirt.
 const WHO = [
-  ['Dockhand', 'Careful on the dock! I can\'t see my own boots out here.', '#3d7a5a', '#3a2a1a'],
-  ['Fishmonger', 'My freezers are off. The fish won\'t last the night.', '#d9dbe6', '#8a8fa3'],
-  ['Radio operator', 'I can\'t warn the ferry without the radio.', '#7a4fa8', '#c0392b'],
-  ['Baker', 'Without the oven, there\'s no bread tomorrow.', '#e9e9f2', '#6b4a2a'],
-  ['Farmer', 'The pump\'s dead, and my sheep are thirsty.', '#8a6a2b', '#d9b44a'],
-  ['Teacher', 'The school bell is silent. The kids are thrilled.', '#2f8f8f', '#22252e'],
-  ['Miller', 'The baker needs flour, and my mill won\'t turn.', '#b08a5a', '#e9e9f2'],
-  ['Miner', 'My crew is stuck at the bottom of the lift!', '#59607a', '#3a2a1a'],
-  ['Nurse', 'I\'ve been working by candlelight all night.', '#e98aa5', '#6b4a2a'],
-  ['Lighthouse keeper', 'The ferry is almost here, and the lamp is dark. Hurry!', '#27425c', '#d9dbe6'],
+  { role: 'Dockhand', line: 'Careful on the dock! I can\'t see my own boots out here.', shirt: '#3d7a5a', hair: '#d9b44a', skin: '#f3d0b0', head: 'short', low: 'pants' },
+  { role: 'Fishmonger', line: 'My freezers are off. The fish won\'t last the night.', shirt: '#d9dbe6', hair: '#2f8f8f', skin: '#c68642', head: 'scarf', low: 'skirt', skirt: '#4a5a7a' },
+  { role: 'Radio operator', line: 'I can\'t warn the ferry without the radio.', shirt: '#7a4fa8', hair: '#1a1410', skin: '#6b4423', head: 'afro', low: 'pants' },
+  { role: 'Baker', line: 'Without the oven, there\'s no bread tomorrow.', shirt: '#e9e9f2', hair: '#1a1410', skin: '#e0ac69', head: 'short', low: 'pants' },
+  { role: 'Farmer', line: 'The pump\'s dead, and my sheep are thirsty.', shirt: '#8a6a2b', hair: '#b5562a', skin: '#f3d0b0', head: 'pony', low: 'pants' },
+  { role: 'Teacher', line: 'The school bell is silent. The kids are thrilled.', shirt: '#2f8f8f', hair: '#1a1410', skin: '#8d5524', head: 'bun', low: 'skirt', skirt: '#5a3a6a' },
+  { role: 'Miller', line: 'The baker needs flour, and my mill won\'t turn.', shirt: '#b08a5a', hair: '#d9dbe6', skin: '#c68642', head: 'beard', low: 'pants' },
+  { role: 'Miner', line: 'My crew is stuck at the bottom of the lift!', shirt: '#59607a', hair: '#1a1410', skin: '#6b4423', head: 'short', low: 'pants' },
+  { role: 'Nurse', line: 'I\'ve been working by candlelight all night.', shirt: '#e98aa5', hair: '#3a2a1a', skin: '#8d5524', head: 'short', low: 'pants' },
+  { role: 'Lighthouse keeper', line: 'The ferry is almost here, and the lamp is dark. Hurry!', shirt: '#27425c', hair: '#d9dbe6', skin: '#e8b98f', head: 'long', low: 'pants' },
 ];
-const greeted = [];
+// the apprentice you play: pick one on the title screen
+const PLAYERS = [
+  { skin: '#f0c09a', hair: null },
+  { skin: '#6b4423', hair: '#1a1410' },
+  { skin: '#c68642', hair: null },
+  { skin: '#e8b98f', hair: '#7a3a1a' },
+];
+let pc = 0, titleSel = 0;
+const puzzles = [];
 let lastThunder = 0, ferryT = -100;
 const RANKS = [[0, 'Apprentice'], [150, 'Wire Wrangler'], [400, 'Circuit Fixer'], [700, 'Electrician'], [1000, 'Master Electrician']];
 
@@ -533,13 +615,15 @@ const keys = {}, held = new Map();
 const bLeft = { x: 16, y: 528, w: 70, h: 58 }, bRight = { x: 96, y: 528, w: 70, h: 58 };
 const bJump = { x: 714, y: 528, w: 70, h: 58 }, bFix = { x: 584, y: 528, w: 120, h: 58 };
 const bMute = { x: 758, y: 5, w: 34, h: 30 }, bAway = { x: 664, y: 12, w: 116, h: 30 };
+const CARDS = [0, 1, 2, 3].map(i => ({ x: 214 + i * 100, y: 262, w: 84, h: 106 }));
 const bAgain = { x: 132, y: 440, w: 160, h: 40 };
 
 function rank() { let r = 0; RANKS.forEach((k, i) => { if (xp >= k[0]) r = i; }); return r; }
 function save() {
-  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ fixed, xp, hasCalc, hasGog, got: sparks.map(s => s.got ? 1 : 0).join('') })); } catch (e) {}
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ pc, fixed, xp, hasCalc, hasGog, got: sparks.map(s => s.got ? 1 : 0).join('') })); } catch (e) {}
 }
 function restore() {
+  try { const d = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); if (d && d.pc >= 0 && d.pc < 4) pc = titleSel = d.pc; } catch (e) {}
   if (START >= 1 && START <= 11) {
     fixed = START - 1; xp = fixed * 100; hasCalc = fixed >= 3; hasGog = fixed >= 6;
   } else {
@@ -554,8 +638,13 @@ function restore() {
 }
 function resetGame() {
   fixed = 0; xp = 0; hasCalc = false; hasGog = false; player.x = 110; player.y = GROUND; player.vy = 0;
-  sparks.forEach(s => { s.got = false; }); chests.forEach(c => { c.open = false; }); greeted.length = 0;
-  save(); mode = 'play'; say(INTRO);
+  sparks.forEach(s => { s.got = false; }); chests.forEach(c => { c.open = false; }); puzzles.length = 0;
+  save(); mode = 'title';
+}
+function startGame(i) {
+  pc = titleSel = i; save();
+  mode = fixed >= 10 ? 'end' : 'play';
+  if (fixed === 0 && START < 1) say(INTRO);
 }
 
 // ── Sound: a small chiptune loop and effects, all synthesized ──
@@ -607,10 +696,13 @@ function sfx(n) {
 }
 
 // ── Game flow ──
-function say(lines, then, who) { dialog = { lines: lines.slice(), i: 0, then, who }; }
+function say(lines, then, who) { dialog = { lines: lines.slice(), i: 0, then, who, t0: T }; }
+const DBOX = { x: 40, y: 50, w: 720, h: 132 };
+const dialogReady = () => dialog && T - dialog.t0 > 0.8;
 function advance() {
   if (!dialog) return;
   sfx('talk');
+  dialog.t0 = T;
   if (++dialog.i >= dialog.lines.length) { const f = dialog.then; dialog = null; if (f) f(); }
 }
 function nearStation() {
@@ -620,7 +712,9 @@ function openPuzzle() {
   const i = nearStation();
   if (i < 0 || puz || dialog) return;
   puzIdx = i;
-  puz = new Puzzle(LEVELS[i], DARK, {
+  const old = puzzles[i];
+  if (old && old.o.calc === hasCalc && old.o.goggles === hasGog) { puz = old; return; }
+  puz = puzzles[i] = new Puzzle(LEVELS[i], DARK, {
     calc: hasCalc, goggles: hasGog, nextLabel: 'Flip the switch',
     onKey: () => sfx('key'), onWrong: () => sfx('wrong'),
     onSolve: tries => {
@@ -629,7 +723,7 @@ function openPuzzle() {
     },
     onNext: () => {
       const gain = puz.gain, r0 = rank();
-      puz = null; fixed++; sfx('power'); addXp(gain, r0);
+      puz = null; puzzles[i] = null; fixed++; sfx('power'); addXp(gain, r0);
       if (fixed === 10) { ferryT = T; setTimeout(() => sfx('horn'), 1500); }
       save();
       say([LEVELS[i].done], () => { if (fixed === 10) mode = 'end'; });
@@ -672,9 +766,6 @@ function update(dt) {
       save(); say(CHEST_TEXT[c.kind]);
     }
   }
-  if (fixed < 10 && !greeted[fixed] && Math.abs(player.x - ST[fixed].x) < 64 && player.ground && !dialog) {
-    greeted[fixed] = true; say([WHO[fixed][1]], null, WHO[fixed][0]);
-  }
   if (fixed < 10) cam = Math.max(0, Math.min(WW - W, player.x - 320));
 }
 function jump() {
@@ -687,6 +778,7 @@ function mix(a, b, t) {
   const pa = [1, 3, 5].map(i => parseInt(a.substr(i, 2), 16)), pb = [1, 3, 5].map(i => parseInt(b.substr(i, 2), 16));
   return 'rgb(' + pa.map((v, i) => Math.round(v + (pb[i] - v) * t)).join(',') + ')';
 }
+const MOON = { x: 650, y: 100, r: 26 };
 const YEL = '#ffe98a', DARKWIN = '#171a30';
 function glow(wx, y, r, a) {
   const x = wx - cam;
@@ -790,13 +882,37 @@ function sprite(rows, x0, y0, face, pal) {
     }
   });
 }
-const VROWS = ['...hhhh...', '..hhhhhh..', '..hhhhhh..', '..ssssss..', '..sssese..', '..ssssss..', '.rrrrrrrr.', 'rrrrrrrrrr', 's.rrrrrr.s', '..bbbbbb..', '..bbbbbb..'].concat(SPR.stand);
+const HEADS = {
+  short: ['...hhhh...', '..hhhhhh..', '..hhhhhh..', '..ssssss..', '..sssese..', '..ssssss..'],
+  long:  ['...hhhh...', '..hhhhhh..', '.hhhhhhhh.', '.hssssssh.', '.hssseseh.', '.hssssssh.'],
+  bun:   ['....hh....', '...hhhh...', '..hhhhhh..', '..ssssss..', '..sssese..', '..ssssss..'],
+  pony:  ['...hhhh...', '..hhhhhh..', '.hhhhhhh..', 'hhssssss..', 'h.sssese..', '..ssssss..'],
+  afro:  ['..hhhhhh..', '.hhhhhhhh.', '.hhhhhhhh.', '.hssssssh.', '.hssseseh.', '..ssssss..'],
+  scarf: ['..hhhhhh..', '.hhhhhhhh.', '.hssssssh.', '.hssseseh.', '.hssssssh.', '..hhhhhh..'],
+  beard: ['..........', '...ssss...', '..ssssss..', '..sssese..', '..hhhhhh..', '...hhhh...'],
+};
+const LOWER = {
+  pants: ['..bbbbbb..', '..bbbbbb..', '..bb..bb..', '..bb..bb..', '.kkk..kkk.'],
+  skirt: ['..dddddd..', '.dddddddd.', '...s..s...', '...s..s...', '..kk..kk..'],
+};
+function villagerRows(w) {
+  const top = HEADS[w.head].slice(), body = ['.rrrrrrrr.', 'rrrrrrrrrr', 's.rrrrrr.s'];
+  if (w.head === 'long') body[0] = 'hrrrrrrrrh';
+  return top.concat(body, LOWER[w.low]);
+}
+function playerRows(legs) {
+  const rows = SPR.body.slice(), p = PLAYERS[pc];
+  if (p.hair) { rows[3] = 'nnssssss..'; rows[4] = 'nnsssese..'; rows[5] = 'nnssssss..'; rows[6] = 'nnrbbbbrr.'; rows[7] = 'nrrbbbbrrr'; }
+  return rows.concat(legs);
+}
+const playerPal = () => Object.assign({}, PAL, { s: PLAYERS[pc].skin, n: PLAYERS[pc].hair || '#000', e: '#141414' });
 function drawVillagers() {
   ST.forEach((st, i) => {
-    const x = st.x + 44;
+    const x = st.x + 44, w = WHO[i];
     if (x - cam < -40 || x - cam > W + 40) return;
     const happy = i < fixed, bob = happy ? -Math.abs(Math.sin(T * 5 + i)) * 8 : 0;
-    sprite(VROWS, Math.round(x - cam) - 20, Math.round(GROUND - 56 + bob), -1, { h: WHO[i][3], s: '#f0c09a', e: '#22252e', r: WHO[i][2], b: '#3d4250', k: '#3a2a1a' });
+    sprite(villagerRows(w), Math.round(x - cam) - 20, Math.round(GROUND - 56 + bob), -1,
+      { h: w.hair, s: w.skin, e: '#141414', r: w.shirt, b: '#3d4250', k: '#2a1d14', d: w.skirt || '#3d4250' });
     if (i === fixed) { const y = GROUND - 86 + Math.sin(T * 5) * 3; B(x - 3, y, 6, 14, YEL); B(x - 3, y + 18, 6, 6, YEL); }
   });
 }
@@ -826,8 +942,8 @@ function drawWeather() {
 }
 function drawPlayer() {
   const legs = !player.ground ? SPR.a : player.moving ? (Math.floor(T * 9) % 2 ? SPR.a : SPR.b) : SPR.stand;
-  const rows = SPR.body.concat(legs), px = 4, x0 = Math.round(player.x - cam) - 20, y0 = Math.round(player.y) - rows.length * px;
-  sprite(rows, x0, y0, player.face, PAL);
+  const rows = playerRows(legs), px = 4, x0 = Math.round(player.x - cam) - 20, y0 = Math.round(player.y) - rows.length * px;
+  sprite(rows, x0, y0, player.face, playerPal());
   // helmet lamp
   const hx = player.x - cam + player.face * 18, hy = y0 + 6;
   ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = 'rgba(255,240,170,0.13)';
@@ -841,10 +957,16 @@ function drawWorld() {
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
   for (let i = 0; i < 70; i++) {
     ctx.fillStyle = 'rgba(255,255,255,' + ((1 - t * 0.9) * (0.4 + 0.6 * Math.abs(Math.sin(T * (0.5 + hash(i)) + i)))) + ')';
-    ctx.fillRect(Math.round(hash(i) * W), Math.round(44 + hash(i + 100) * 280), i % 5 ? 2 : 3, i % 5 ? 2 : 3);
+    const sx = Math.round(hash(i) * W), sy = Math.round(44 + hash(i + 100) * 280);
+    if ((sx - MOON.x) * (sx - MOON.x) + (sy - MOON.y) * (sy - MOON.y) < (MOON.r + 6) * (MOON.r + 6)) continue;
+    ctx.fillRect(sx, sy, i % 5 ? 2 : 3, i % 5 ? 2 : 3);
   }
-  ctx.fillStyle = '#f3f0d6'; ctx.beginPath(); ctx.arc(650, 100, 26, 0, 7); ctx.fill();
-  ctx.fillStyle = mix('#0b1029', '#5d5573', t); ctx.beginPath(); ctx.arc(640, 92, 22, 0, 7); ctx.fill();
+  ctx.save(); ctx.translate(MOON.x, MOON.y); ctx.rotate(0.5);
+  ctx.fillStyle = 'rgba(190,200,240,' + (0.1 * (1 - t)) + ')'; ctx.beginPath(); ctx.arc(0, 0, MOON.r, 0, 2 * Math.PI); ctx.fill();
+  ctx.fillStyle = '#f3f0d6'; ctx.beginPath();
+  ctx.arc(0, 0, MOON.r, -Math.PI / 2, Math.PI / 2, false);
+  ctx.ellipse(0, 0, MOON.r * 0.45, MOON.r, 0, Math.PI / 2, -Math.PI / 2, true);
+  ctx.closePath(); ctx.fill(); ctx.restore();
   for (const [par, base, col] of [[0.2, 330, mix('#10163a', '#4a4a80', t)], [0.5, 372, mix('#0c1230', '#3a3d6b', t)]]) {
     ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(0, G);
     for (let sx = 0; sx <= W; sx += 8) { const wx = sx + cam * par; ctx.lineTo(sx, Math.round((base + 38 * Math.sin(wx * 0.006 + par * 9) + 18 * Math.sin(wx * 0.017)) / 4) * 4); }
@@ -952,14 +1074,26 @@ function draw() {
   ctx.textBaseline = 'alphabetic';
   drawWorld();
   if (mode === 'title') {
-    ctx.fillStyle = 'rgba(5,6,18,0.6)'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(5,6,18,0.62)'; ctx.fillRect(0, 0, W, H);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = YEL; ctx.font = 'bold 54px ' + FONT; ctx.fillText('BLACKOUT', 400, 170);
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 34px ' + FONT; ctx.fillText('on Coil Island', 400, 226);
-    ctx.font = 'bold 20px ' + FONT;
-    if (Math.floor(T * 2) % 2) ctx.fillText(fixed > 0 ? 'Click to continue' : 'Click to start', 400, 330);
+    ctx.fillStyle = YEL; ctx.font = 'bold 54px ' + FONT; ctx.fillText('BLACKOUT', 400, 112);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 34px ' + FONT; ctx.fillText('on Coil Island', 400, 164);
+    ctx.font = 'bold 20px ' + FONT; ctx.fillText('Choose your electrician:', 400, 236);
+    const keep = pc;
+    for (let i = 0; i < 4; i++) {
+      const c = CARDS[i], on = i === titleSel;
+      ctx.fillStyle = on ? 'rgba(255,233,138,0.18)' : 'rgba(255,255,255,0.06)'; rrect(c.x, c.y, c.w, c.h, 8); ctx.fill();
+      ctx.strokeStyle = on ? YEL : 'rgba(255,255,255,0.35)'; ctx.lineWidth = on ? 3 : 1.5; ctx.stroke();
+      pc = i;
+      ctx.save(); ctx.translate(c.x + 12, c.y + 10); ctx.scale(1.5, 1.5);
+      sprite(playerRows(SPR.stand), 0, 0, 1, playerPal()); ctx.restore();
+    }
+    pc = keep;
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 17px ' + FONT;
+    ctx.fillText((fixed > 0 && fixed < 10 ? 'Click your electrician to continue.' : 'Click your electrician to start.'), 400, 396);
     ctx.fillStyle = '#b4b9d8'; ctx.font = '15px ' + FONT;
-    ctx.fillText('Walk: arrow keys or the on-screen arrows.   Jump: space.   Repair: E.', 400, 400);
+    ctx.fillText('(Or use the arrow keys to pick one and press Enter.)', 400, 424);
+    ctx.fillText('In the game: arrow keys walk, space jumps, E repairs.', 400, 480);
     return;
   }
   drawHud();
@@ -987,20 +1121,28 @@ function draw() {
     return;
   }
   if (dialog) {
-    pbox(40, 440, 720, 140);
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 18px ' + FONT; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-    if (dialog.who) { ctx.fillStyle = YEL; ctx.font = 'bold 15px ' + FONT; ctx.fillText(dialog.who, 64, 474); ctx.fillStyle = '#fff'; ctx.font = 'bold 18px ' + FONT; }
-    wrap(dialog.lines[dialog.i], 64, dialog.who ? 504 : 484, 672, 25);
-    if (Math.floor(T * 2) % 2) { ctx.fillStyle = YEL; ctx.fillRect(716, 548, 12, 4); ctx.fillRect(720, 552, 4, 4); }
+    pbox(DBOX.x, DBOX.y, DBOX.w, DBOX.h);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    if (dialog.who) { ctx.fillStyle = YEL; ctx.font = 'bold 15px ' + FONT; ctx.fillText(dialog.who, 64, 82); }
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 18px ' + FONT;
+    wrap(dialog.lines[dialog.i], 64, dialog.who ? 108 : 90, 672, 24);
+    ctx.textAlign = 'right'; ctx.font = 'bold 13px ' + FONT;
+    ctx.fillStyle = dialogReady() ? YEL : 'rgba(255,233,138,0.35)';
+    ctx.fillText('Press Enter or click this box to continue ▶', 736, 170);
     return;
   }
   const n = nearStation();
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   if (n >= 0) {
-    const sx = ST[n].x - cam;
-    ctx.fillStyle = 'rgba(5,6,18,0.8)'; ctx.fillRect(sx - 110, GROUND - 136, 220, 40);
-    ctx.fillStyle = YEL; ctx.font = 'bold 15px ' + FONT; ctx.fillText(LEVELS[n].name, sx, GROUND - 124);
-    ctx.fillStyle = '#fff'; ctx.font = '13px ' + FONT; ctx.fillText('Press E to open the fuse box', sx, GROUND - 106);
+    const sx = Math.max(190, Math.min(W - 190, ST[n].x - cam)), top = GROUND - 240;
+    ctx.fillStyle = 'rgba(5,6,18,0.86)'; rrect(sx - 180, top, 360, 116, 6); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,233,138,0.6)'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = YEL; ctx.font = 'bold 15px ' + FONT; ctx.fillText(LEVELS[n].name, sx, top + 22);
+    ctx.fillStyle = '#fff'; ctx.font = '14px ' + FONT;
+    wrap(WHO[n].role + ': "' + WHO[n].line + '"', sx, top + 44, 336, 18);
+    ctx.fillStyle = YEL; ctx.font = 'bold 13px ' + FONT; ctx.fillText('Press E or click Repair to open it.', sx, top + 104);
+    ctx.textBaseline = 'middle';
   } else if (T < pushMsgT && fixed < 10) {
     ctx.fillStyle = 'rgba(5,6,18,0.8)'; ctx.fillRect(250, 78, 300, 34);
     ctx.fillStyle = '#fff'; ctx.font = 'bold 15px ' + FONT; ctx.fillText('It\'s too dark to go on.', 400, 96);
@@ -1018,11 +1160,11 @@ function draw() {
 canvas.addEventListener('pointerdown', e => {
   e.preventDefault(); canvas.focus(); audio();
   const p = pos(e);
-  if (mode === 'title') { mode = fixed >= 10 ? 'end' : 'play'; if (fixed === 0 && START < 1) say(INTRO); return; }
+  if (mode === 'title') { CARDS.forEach((c, i) => { if (inRect(p, c)) startGame(i); }); return; }
   if (inRect(p, bMute) && !puz) { soundOn = !soundOn; if (master) master.gain.value = soundOn ? 1 : 0; return; }
   if (puz) { if (!puz.solved && inRect(p, bAway)) puz = null; else puz.click(p); return; }
   if (mode === 'end') { if (inRect(p, bAgain)) resetGame(); return; }
-  if (dialog) { advance(); return; }
+  if (dialog) { if (dialogReady() && inRect(p, DBOX)) advance(); return; }
   if (inRect(p, bLeft)) held.set(e.pointerId, 'l');
   else if (inRect(p, bRight)) held.set(e.pointerId, 'r');
   else if (inRect(p, bJump)) jump();
@@ -1034,10 +1176,15 @@ window.addEventListener('keydown', e => {
   audio();
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' '].includes(e.key)) e.preventDefault();
-  if (mode === 'title') { if (k === 'Enter' || k === ' ') { mode = fixed >= 10 ? 'end' : 'play'; if (fixed === 0 && START < 1) say(INTRO); } return; }
+  if (mode === 'title') {
+    if (k === 'ArrowLeft') titleSel = (titleSel + 3) % 4;
+    else if (k === 'ArrowRight') titleSel = (titleSel + 1) % 4;
+    else if ((k === 'Enter' || k === ' ') && !e.repeat) startGame(titleSel);
+    return;
+  }
   if (puz) { puz.key(e); return; }
   if (k === 'm') { soundOn = !soundOn; if (master) master.gain.value = soundOn ? 1 : 0; return; }
-  if (dialog) { if (!e.repeat && (k === 'Enter' || k === ' ' || k === 'e')) advance(); return; }
+  if (dialog) { if (!e.repeat && (k === 'Enter' || k === ' ') && T - dialog.t0 > 0.4) advance(); return; }
   if (k === 'e' || k === 'Enter') { if (!e.repeat) openPuzzle(); return; }
   if (k === ' ' || k === 'ArrowUp' || k === 'w') { jump(); return; }
   keys[k] = true;
