@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- Original AoPS interactive for Middle School Physics 2, lesson 12 homework. -->
+<meta name="eigennode-aspect" content="4/3">
+<title>Equivalent Resistance</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; overflow: hidden; }
+body {
+  display: flex; align-items: center; justify-content: center;
+  background: #f0f0f0; font-family: Arial, sans-serif; user-select: none;
+}
+canvas { display: block; aspect-ratio: 4/3; height: min(100%, 75vw); width: auto; outline: none; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0"></canvas>
+<script>
+'use strict';
+const Q    = new URLSearchParams(location.search);
+const num  = (k, d) => Q.has(k) && isFinite(+Q.get(k)) ? +Q.get(k) : d;
+const bool = (k, d) => Q.has(k) ? Q.get(k) !== '0' : d;
+const str  = (k, d) => Q.has(k) ? Q.get(k) : d;
+
+const DESIGN_W = 800, DESIGN_H = 600, W = DESIGN_W, H = DESIGN_H;
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+function fit() {
+  const dpr = window.devicePixelRatio || 1;
+  const cw = canvas.clientWidth, ch = canvas.clientHeight;
+  if (!cw || !ch) return;
+  canvas.width  = Math.round(cw * dpr);
+  canvas.height = Math.round(ch * dpr);
+  ctx.setTransform(canvas.width / DESIGN_W, 0, 0, canvas.height / DESIGN_H, 0, 0);
+  draw();
+}
+function pos(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * DESIGN_W / r.width, y: (e.clientY - r.top) * DESIGN_H / r.height };
+}
+const inRect = (p, b) => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
+
+// ── Resistor networks: R(ohms), X() = the unknown resistor, S(...) series, P(...) parallel ──
+const R = r => ({ k: 'R', r });
+const X = () => ({ k: 'R', r: null });
+const S = (...a) => ({ k: 'S', a });
+const P = (...a) => ({ k: 'P', a });
+function req(n, x) {
+  if (n.k === 'R') return n.r == null ? x : n.r;
+  const v = n.a.map(c => req(c, x));
+  return n.k === 'S' ? v.reduce((p, q) => p + q, 0) : 1 / v.reduce((p, q) => p + 1 / q, 0);
+}
+function fmt(v) { return isFinite(v) ? String(+v.toPrecision(6)) : ''; }
+function checkLevels(levels) {
+  levels.forEach((lv, i) => {
+    if (lv.V) lv.target = lv.V / lv.I;
+    const got = lv.ask === 'req' ? req(lv.t) : req(lv.t, lv.x);
+    if (lv.ask === 'req') lv.target = got;
+    if (Math.abs(got - lv.target) > 1e-9) console.error('Level ' + (i + 1) + ' is inconsistent', got, lv.target);
+  });
+}
+
+function size(n) {
+  if (n.k === 'R') return n.sz = { w: 100, h: 66 };
+  const s = n.a.map(size);
+  if (n.k === 'S') return n.sz = { w: s.reduce((p, q) => p + q.w, 0), h: Math.max(...s.map(q => q.h)) };
+  return n.sz = { w: Math.max(...s.map(q => q.w)) + 60, h: s.reduce((p, q) => p + q.h, 0) };
+}
+function seg(x1, y1, x2, y2) { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); }
+function drawNode(n, x, y, w, th, o) {
+  if (n.k === 'R') {
+    const cx = x + w / 2, L = 30;
+    seg(x, y, cx - L, y); seg(cx + L, y, x + w, y);
+    ctx.beginPath(); ctx.moveTo(cx - L, y);
+    for (let i = 0; i < 6; i++) ctx.lineTo(cx - L + 5 + i * 10, y + (i % 2 ? 9 : -9));
+    ctx.lineTo(cx + L, y); ctx.stroke();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+    if (n.r == null) {
+      const solved = o.solvedVal != null;
+      ctx.fillStyle = solved ? th.ok : th.unk;
+      ctx.font = 'bold 20px ' + th.font;
+      ctx.fillText(solved ? fmt(o.solvedVal) + ' Ω' : '?', cx, y - 17);
+      if (!solved) {
+        ctx.save(); ctx.strokeStyle = th.unk; ctx.lineWidth = 1.5; ctx.setLineDash([5, 5]);
+        ctx.strokeRect(cx - L - 6, y - 14, 2 * L + 12, 28); ctx.setLineDash([]); ctx.restore();
+      }
+    } else {
+      ctx.fillStyle = th.text; ctx.font = 'bold 17px ' + th.font;
+      ctx.fillText(n.r + ' Ω', cx, y - 17);
+    }
+    return;
+  }
+  if (n.k === 'S') {
+    const ex = (w - n.sz.w) / n.a.length; let cx = x;
+    for (const c of n.a) { drawNode(c, cx, y, c.sz.w + ex, th, o); cx += c.sz.w + ex; }
+    o.boxes.push({ k: 'S', x: x + 7, y: y - n.sz.h / 2 + 4, w: w - 14, h: n.sz.h - 8 });
+  } else {
+    let top = y - n.sz.h / 2; const ys = [];
+    for (const c of n.a) { const yc = top + c.sz.h / 2; ys.push(yc); drawNode(c, x + 30, yc, w - 60, th, o); top += c.sz.h; }
+    seg(x, y, x + 30, y); seg(x + w - 30, y, x + w, y);
+    seg(x + 30, ys[0], x + 30, ys[ys.length - 1]); seg(x + w - 30, ys[0], x + w - 30, ys[ys.length - 1]);
+    ctx.fillStyle = th.wire;
+    for (const px of [x + 30, x + w - 30]) { ctx.beginPath(); ctx.arc(px, y, 4, 0, 7); ctx.fill(); }
+    o.boxes.push({ k: 'P', x: x + 14, y: y - n.sz.h / 2 + 1, w: w - 28, h: n.sz.h - 2 });
+  }
+}
+function drawNet(tree, bx, th, o) {
+  o = o || {}; o.boxes = [];
+  size(tree);
+  const tw = tree.sz.w + 70;
+  const s = Math.min(bx.w / (tw + 16), bx.h / (tree.sz.h + 24), 1.6);
+  ctx.save();
+  ctx.translate(bx.x + bx.w / 2, bx.y + bx.h / 2 + 6); ctx.scale(s, s);
+  ctx.strokeStyle = th.wire; ctx.lineWidth = 2.5; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  const x0 = -tw / 2;
+  seg(x0 + 10, 0, x0 + 35, 0); seg(tw / 2 - 35, 0, tw / 2 - 10, 0);
+  drawNode(tree, x0 + 35, 0, tree.sz.w, th, o);
+  ctx.strokeStyle = th.wire; ctx.fillStyle = th.panel;
+  for (const px of [x0 + 5, tw / 2 - 5]) { ctx.beginPath(); ctx.arc(px, 0, 5, 0, 7); ctx.fill(); ctx.stroke(); }
+  if (o.goggles) {
+    for (const b of o.boxes) {
+      const col = b.k === 'S' ? '#3498db' : '#e67e22';
+      ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.setLineDash([5, 5]);
+      ctx.globalAlpha = 0.12; ctx.fillStyle = col; ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.globalAlpha = 1; ctx.strokeRect(b.x, b.y, b.w, b.h); ctx.setLineDash([]);
+      ctx.font = 'bold 11px ' + th.font; ctx.fillStyle = col; ctx.textBaseline = 'alphabetic';
+      ctx.textAlign = b.k === 'S' ? 'right' : 'left';
+      ctx.fillText(b.k === 'S' ? 'series' : 'parallel', b.k === 'S' ? b.x + b.w - 5 : b.x + 5, b.y + b.h - 5);
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+function wrap(text, x, y, maxW, lh) {
+  const words = text.split(' '); let ln = '', n = 0;
+  for (const w of words) {
+    const t = ln ? ln + ' ' + w : w;
+    if (ctx.measureText(t).width > maxW && ln) { ctx.fillText(ln, x, y + n * lh); n++; ln = w; } else ln = t;
+  }
+  if (ln) { ctx.fillText(ln, x, y + n * lh); n++; }
+  return n;
+}
+function rrect(x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function button(b, label, th, on) {
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.25)'; ctx.shadowBlur = 4; ctx.shadowOffsetY = 2;
+  ctx.fillStyle = on === false ? th.opKey : 'rgba(76,175,80,0.95)';
+  rrect(b.x, b.y, b.w, b.h, 4); ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = on === false ? th.keyText : '#fff';
+  ctx.font = 'bold 15px ' + th.font; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(label, b.x + b.w / 2, b.y + b.h / 2 + 1);
+}
+
+const LIGHT = { bg: '#f0f0f0', panel: '#ffffff', edge: '#cfcfcf', wire: '#222', text: '#333', dim: '#666',
+  unk: '#e74c3c', ok: '#2e9e4f', key: '#ffffff', keyEdge: '#bdbdbd', keyText: '#333', opKey: '#dfe9f5',
+  disp: '#ffffff', font: 'Arial, sans-serif' };
+const DARK = { bg: '#12142b', panel: '#1d2145', edge: '#4a5296', wire: '#e8ecff', text: '#ffffff', dim: '#b4b9d8',
+  unk: '#ff6b5e', ok: '#6fe08a', key: '#2a2f5c', keyEdge: '#5a63b0', keyText: '#ffffff', opKey: '#3d4488',
+  disp: '#0b0d1e', font: '"Courier New", monospace' };
+
+// ── Number pad; with calc = true it is also a four-function calculator with a 1/x key ──
+function applyOp(a, op, b) { return op === '+' ? a + b : op === '−' ? a - b : op === '×' ? a * b : a / b; }
+class Pad {
+  constructor(x, y, w, calc) { this.x = x; this.y = y; this.w = w; this.calc = calc; this.reset(); }
+  reset() { this.cur = ''; this.acc = null; this.op = null; this.fresh = false; this.justOp = false; }
+  rects() {
+    const rows = this.calc
+      ? [['7', '8', '9', '÷', 'C'], ['4', '5', '6', '×', '⌫'], ['1', '2', '3', '−', '1/x'], ['0', '0', '.', '+', '=']]
+      : [['7', '8', '9'], ['4', '5', '6'], ['1', '2', '3'], ['0', '.', '⌫']];
+    const n = rows[0].length, g = 4, kw = (this.w - g * (n - 1)) / n, out = [];
+    rows.forEach((row, j) => {
+      for (let i = 0; i < n; i++) {
+        if (i > 0 && row[i] === row[i - 1]) { out[out.length - 1].w += kw + g; continue; }
+        out.push({ k: row[i], x: this.x + i * (kw + g), y: this.y + 42 + j * 38, w: kw, h: 34 });
+      }
+    });
+    return out;
+  }
+  press(k) {
+    if ((k >= '0' && k <= '9' && k.length === 1) || k === '.') {
+      if (this.fresh) { this.cur = ''; this.fresh = false; }
+      this.justOp = false;
+      if (k === '.' && this.cur.includes('.')) return;
+      if (this.cur.length < 9) this.cur += k;
+    } else if (k === '⌫') {
+      if (this.fresh) { this.cur = ''; this.fresh = false; } else this.cur = this.cur.slice(0, -1);
+    } else if (k === 'C') this.reset();
+    else if (!this.calc) return;
+    else if (k === '1/x') {
+      const v = parseFloat(this.cur);
+      if (isFinite(v) && v !== 0) { this.cur = fmt(1 / v); this.fresh = true; this.justOp = false; }
+    } else if (k === '=') this.evaluate();
+    else {
+      if (this.justOp) { this.op = k; return; }
+      const v = parseFloat(this.cur);
+      if (!isFinite(v)) return;
+      this.acc = (this.op != null && this.acc != null) ? applyOp(this.acc, this.op, v) : v;
+      this.op = k; this.cur = fmt(this.acc); this.fresh = true; this.justOp = true;
+    }
+  }
+  evaluate() {
+    const v = parseFloat(this.cur);
+    if (this.op != null && this.acc != null && isFinite(v) && !this.justOp) this.cur = fmt(applyOp(this.acc, this.op, v));
+    this.acc = null; this.op = null; this.fresh = true; this.justOp = false;
+  }
+  value() { if (this.op != null) this.evaluate(); return parseFloat(this.cur); }
+  keyFor(e) {
+    const k = e.key;
+    if (k >= '0' && k <= '9' && k.length === 1) return k;
+    if (k === '.' || k === ',') return '.';
+    if (k === 'Backspace') return '⌫';
+    if (k === 'Escape' || k === 'Delete') return 'C';
+    if (!this.calc) return null;
+    return { '+': '+', '-': '−', '*': '×', 'x': '×', '/': '÷', '=': '=', 'r': '1/x', 'i': '1/x' }[k] || null;
+  }
+  draw(th, locked) {
+    ctx.fillStyle = th.disp; ctx.strokeStyle = locked ? th.ok : th.keyEdge; ctx.lineWidth = 2;
+    rrect(this.x, this.y, this.w, 36, 4); ctx.fill(); ctx.stroke();
+    ctx.textBaseline = 'middle'; ctx.textAlign = 'right';
+    ctx.fillStyle = this.cur ? (locked ? th.ok : th.text) : th.dim; ctx.font = 'bold 20px ' + th.font;
+    ctx.fillText((this.cur || '') + ' Ω', this.x + this.w - 10, this.y + 19);
+    if (this.op != null) {
+      ctx.textAlign = 'left'; ctx.fillStyle = th.dim; ctx.font = 'bold 14px ' + th.font;
+      ctx.fillText(fmt(this.acc) + ' ' + this.op, this.x + 8, this.y + 19);
+    }
+    for (const b of this.rects()) {
+      const isOp = !((b.k >= '0' && b.k <= '9' && b.k.length === 1) || b.k === '.');
+      ctx.fillStyle = isOp ? th.opKey : th.key; ctx.strokeStyle = th.keyEdge; ctx.lineWidth = 1;
+      rrect(b.x, b.y, b.w, b.h, 4); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = th.keyText; ctx.font = 'bold 16px ' + th.font; ctx.textAlign = 'center';
+      ctx.fillText(b.k, b.x + b.w / 2, b.y + b.h / 2 + 1);
+    }
+  }
+}
+
+// ── One puzzle: network on the left, what it must be equivalent to on the right ──
+class Puzzle {
+  constructor(lv, th, o) {
+    this.lv = lv; this.th = th; this.o = o || {};
+    this.pad = new Pad(520, 350, 260, !!this.o.calc);
+    this.tries = 0; this.solved = false; this.msg = ''; this.msgCol = th.dim; this.hint = false; this.gog = false;
+    this.bCheck = { x: 520, y: 546, w: 260, h: 40 };
+    this.bHint = { x: 20, y: 550, w: 80, h: 36 };
+    this.bGog = { x: 110, y: 550, w: 110, h: 36 };
+    this.bNext = { x: 300, y: 546, w: 190, h: 40 };
+  }
+  get ans() { return this.lv.ask === 'req' ? this.lv.target : this.lv.x; }
+  prompt() {
+    const lv = this.lv;
+    if (lv.ask === 'req') return 'What single resistor is equivalent to this network?';
+    if (lv.V) return 'Connected to a ' + lv.V + ' V battery, this network must carry ' + lv.I + ' A. What is the missing resistor?';
+    return 'This network must be equivalent to ' + fmt(lv.target) + ' Ω. What is the missing resistor?';
+  }
+  check() {
+    if (this.solved) return;
+    const lv = this.lv, th = this.th, v = this.pad.value();
+    if (!isFinite(v) || v <= 0) { this.msg = 'Type a resistance first.'; this.msgCol = th.dim; return; }
+    if (Math.abs(v - this.ans) <= 0.006 * this.ans) {
+      this.solved = true; this.msg = 'Correct!'; this.msgCol = th.ok;
+      this.pad.cur = fmt(this.ans);
+      if (this.o.onSolve) this.o.onSolve(this.tries);
+      return;
+    }
+    this.tries++; this.msgCol = th.unk;
+    if (lv.ask === 'req') this.msg = fmt(v) + ' Ω isn\'t equivalent to this network. Try again.';
+    else if (lv.V) this.msg = 'With ' + fmt(v) + ' Ω there, the current would be ' + fmt(+(lv.V / req(lv.t, v)).toPrecision(3)) + ' A. Try again.';
+    else this.msg = 'With ' + fmt(v) + ' Ω there, the network is equivalent to ' + fmt(+req(lv.t, v).toPrecision(3)) + ' Ω. Try again.';
+    if (this.tries >= 2) this.hint = true;
+    if (this.o.onWrong) this.o.onWrong();
+  }
+  click(p) {
+    if (!this.solved) {
+      for (const b of this.pad.rects()) if (inRect(p, b)) { this.pad.press(b.k); if (this.o.onKey) this.o.onKey(); return; }
+      if (inRect(p, this.bCheck)) return this.check();
+    } else if (inRect(p, this.bNext)) { if (this.o.onNext) this.o.onNext(); return; }
+    if (inRect(p, this.bHint)) this.hint = !this.hint;
+    if (this.o.goggles && inRect(p, this.bGog)) this.gog = !this.gog;
+  }
+  key(e) {
+    if (e.key === 'Enter') { e.preventDefault(); if (this.solved) { if (this.o.onNext) this.o.onNext(); } else this.check(); return; }
+    if (this.solved) return;
+    const k = this.pad.keyFor(e);
+    if (k) { e.preventDefault(); this.pad.press(k); if (this.o.onKey) this.o.onKey(); }
+  }
+  draw() {
+    const th = this.th, lv = this.lv;
+    for (const b of [{ x: 20, y: 90, w: 470, h: 250 }, { x: 560, y: 90, w: 220, h: 250 }]) {
+      ctx.fillStyle = th.panel; ctx.strokeStyle = th.edge; ctx.lineWidth = 1.5;
+      rrect(b.x, b.y, b.w, b.h, 8); ctx.fill(); ctx.stroke();
+    }
+    drawNet(lv.t, { x: 30, y: 100, w: 450, h: 230 }, th,
+      { goggles: this.gog, solvedVal: this.solved && lv.ask !== 'req' ? this.ans : null });
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    if (lv.V) {
+      // battery and the current it must drive
+      const cx = 670, cy = 175;
+      ctx.strokeStyle = th.wire; ctx.lineCap = 'round';
+      ctx.lineWidth = 2.5; seg(cx - 50, cy, cx - 6, cy); seg(cx + 6, cy, cx + 50, cy);
+      ctx.lineWidth = 3; seg(cx - 6, cy - 22, cx - 6, cy + 22);
+      ctx.lineWidth = 6; seg(cx + 6, cy - 11, cx + 6, cy + 11);
+      ctx.fillStyle = th.text; ctx.font = 'bold 20px ' + th.font;
+      ctx.fillText(lv.V + ' V battery', cx, cy + 55);
+      ctx.fillText('current: ' + lv.I + ' A', cx, cy + 88);
+      ctx.fillStyle = th.dim; ctx.font = '14px ' + th.font;
+      ctx.fillText('connected to a', cx, 122);
+      ctx.fillStyle = th.text; ctx.font = 'bold 30px ' + th.font; ctx.fillText('+', 525, 217);
+    } else {
+      ctx.fillStyle = th.text; ctx.font = 'bold 40px ' + th.font;
+      ctx.fillText('=', 525, 217);
+      const eq = lv.ask === 'req' ? X() : R(+fmt(lv.target));
+      drawNet(eq, { x: 570, y: 100, w: 200, h: 200 }, th, { solvedVal: this.solved && lv.ask === 'req' ? this.ans : null });
+      ctx.fillStyle = th.dim; ctx.font = '14px ' + th.font; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('one equivalent resistor', 670, 312);
+    }
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = th.text; ctx.font = 'bold 16px ' + th.font;
+    let y = 372; y += 21 * wrap(this.prompt(), 20, y, 470, 21) + 8;
+    if (this.msg) { ctx.fillStyle = this.msgCol; ctx.font = 'bold 15px ' + th.font; y += 19 * wrap(this.msg, 20, y, 470, 19) + 8; }
+    if (this.hint) { ctx.fillStyle = th.dim; ctx.font = '14px ' + th.font; wrap('Hint: ' + lv.hint, 20, y, 470, 18); }
+    this.pad.draw(th, this.solved);
+    if (!this.solved) button(this.bCheck, 'Check', th);
+    button(this.bHint, 'Hint', th, false);
+    if (this.o.goggles) button(this.bGog, this.gog ? 'Goggles off' : 'Goggles', th, false);
+    if (this.solved) button(this.bNext, this.o.nextLabel || 'Next', th);
+  }
+}
+
+// ── Ten levels. ask:'req' asks for the equivalent resistance; ask:'miss' gives it and asks for X(). ──
+const SERIES = 'These resistors are in series, so their resistances add.';
+const PAR = 'Each branch has a conductance G = 1/R. Add the conductances, then take 1 divided by the total.';
+const LEVELS = [
+  { t: S(R(3), R(5)), ask: 'req', hint: SERIES },
+  { t: S(R(4), R(6), R(10)), ask: 'req', hint: SERIES },
+  { t: S(R(7), X()), ask: 'miss', target: 12, x: 5, hint: 'Resistances in series add. What do you add to 7 Ω to get 12 Ω?' },
+  { t: P(R(6), R(6)), ask: 'req', hint: 'Two identical resistors in parallel have twice the conductance of one. What does that do to the resistance?' },
+  { t: P(R(5), R(20)), ask: 'req', hint: PAR },
+  { t: P(R(20), R(20), R(10)), ask: 'req', hint: PAR },
+  { t: S(P(R(20), R(20)), R(5)), ask: 'req', hint: 'Simplify one group at a time. Replace the parallel pair with its equivalent resistor first, then add the resistor in series.' },
+  { t: P(R(25), X()), ask: 'miss', target: 20, x: 100, hint: 'The pair needs a total conductance of 1/20 S. The 25 Ω resistor supplies 1/25 S. The missing resistor supplies the rest.' },
+  { t: P(S(R(12), R(8)), S(R(50), R(30))), ask: 'req', hint: 'Replace each branch\'s series pair with one resistor first. Then you have two resistors in parallel.' },
+  { t: S(P(R(40), X()), R(12)), ask: 'miss', target: 20, x: 10, hint: 'Subtract the series resistor to find what the parallel pair must be equivalent to. Then use conductances to find the missing resistor.' },
+];
+checkLevels(LEVELS);
+
+const PW = str('pw', 'ZIGZAG');
+const START = Math.round(num('start', 0));
+const SAVE_KEY = 'aops_ms2_eqres_levels';
+let idx = 0, puz = null;
+if (START >= 1 && START <= 11) idx = START - 1;
+else { try { idx = Math.min(10, Math.max(0, parseInt(localStorage.getItem(SAVE_KEY), 10) || 0)); } catch (e) {} }
+const bAgain = { x: 330, y: 440, w: 140, h: 40 };
+
+function load() {
+  try { localStorage.setItem(SAVE_KEY, String(idx)); } catch (e) {}
+  puz = idx < 10 ? new Puzzle(LEVELS[idx], LIGHT, {
+    nextLabel: idx === 9 ? 'Finish' : 'Next level',
+    onNext: () => { idx++; load(); },
+  }) : null;
+}
+
+function draw() {
+  const th = LIGHT;
+  ctx.fillStyle = th.bg; ctx.fillRect(0, 0, W, H);
+  ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+  ctx.fillStyle = th.text; ctx.font = 'bold 22px ' + th.font;
+  ctx.fillText('Equivalent Resistance', 20, 40);
+  ctx.textAlign = 'right'; ctx.font = 'bold 18px ' + th.font;
+  ctx.fillText(idx < 10 ? 'Level ' + (idx + 1) + ' of 10' : '10 of 10 solved', 780, 40);
+  for (let i = 0; i < 10; i++) {
+    const solvedNow = i < idx || (i === idx && puz && puz.solved);
+    ctx.fillStyle = solvedNow ? '#4caf50' : i === idx ? '#3498db' : '#cfcfcf';
+    rrect(20 + i * 76.4, 58, 72, 12, 6); ctx.fill();
+  }
+  if (puz) { puz.draw(); return; }
+  ctx.fillStyle = th.panel; ctx.strokeStyle = th.edge; ctx.lineWidth = 1.5;
+  rrect(150, 150, 500, 360, 10); ctx.fill(); ctx.stroke();
+  ctx.textAlign = 'center'; ctx.fillStyle = th.text;
+  ctx.font = 'bold 26px ' + th.font; ctx.fillText('You solved all ten circuits!', 400, 215);
+  ctx.font = '17px ' + th.font; ctx.fillStyle = th.dim; ctx.fillText('Your password is', 400, 275);
+  ctx.fillStyle = '#eef6ee'; ctx.strokeStyle = '#4caf50'; ctx.lineWidth = 2;
+  rrect(250, 300, 300, 80, 8); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#2e7d32'; ctx.font = 'bold 40px ' + th.font; ctx.textBaseline = 'middle';
+  ctx.fillText(PW, 400, 342);
+  button(bAgain, 'Play again', th, false);
+}
+
+canvas.addEventListener('pointerdown', e => {
+  canvas.focus();
+  const p = pos(e);
+  if (puz) puz.click(p);
+  else if (inRect(p, bAgain)) { idx = 0; load(); }
+  draw();
+});
+window.addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (puz) { puz.key(e); draw(); }
+});
+
+load();
+new ResizeObserver(fit).observe(canvas);
+fit();
+
+</script>
+
+<!-- CHEAT PANEL — visible only when ?cheat=1 is in the URL -->
+<script>
+(function () {
+  var _cpQ = new URLSearchParams(location.search);
+  if (_cpQ.get('cheat') !== '1') return;
+
+  // ── CONFIGURE: one entry per exposed URL param ──────────────────────────
+  var CHEAT_DEFS = [
+    {name:'start', type:'number', min:0, max:11, step:1, default:0, desc:'Start at this level; 11 shows the ending; 0 resumes saved progress'},
+    {name:'pw', type:'text', default:'ZIGZAG', desc:'Password shown at the end'},
+  ];
+  var EMBED_KEYS = ['cheat']; // keys stripped from the embeddable URL
+  var SCROLL_KEY = 'cheatPanelScroll:' + location.pathname;
+  var _scrollEl = null;
+  function saveScroll() {
+    if (_scrollEl) { try { sessionStorage.setItem(SCROLL_KEY, String(_scrollEl.scrollTop)); } catch (e) {} }
+  }
+  function go(url) { saveScroll(); location.href = url; }
+
+  function buildCleanUrl(ov) {
+    var p = new URLSearchParams(location.search);
+    EMBED_KEYS.forEach(function(k) { p.delete(k); });
+    for (var k in ov) { var v=ov[k]; if(v===null||v==='') p.delete(k); else p.set(k,v); }
+    var qs = p.toString();
+    return location.origin + location.pathname + (qs ? '?' + qs : '');
+  }
+  function buildCheatUrl(ov) {
+    var b = buildCleanUrl(ov);
+    return b + (b.indexOf('?') >= 0 ? '&' : '?') + 'cheat=1';
+  }
+  function getEff(d) {
+    var r = _cpQ.get(d.name);
+    return r !== null ? r : (d['default'] !== undefined ? String(d['default']) : '');
+  }
+  function isTruthy(v) { return v!=='0'&&v!=='false'&&v!=='no'&&v!=='off'&&v!==''; }
+
+  function makeControl(d) {
+    var eff = getEff(d);
+    if (d.type === 'toggle') {
+      var on = isTruthy(eff), btn = document.createElement('button');
+      btn.textContent = on ? '1 (on)' : '0 (off)';
+      btn.style.cssText = 'background:'+(on?'#1b3d1b':'#3d1b1b')+';color:'+(on?'#6dca80':'#e07070')+
+        ';border:1px solid '+(on?'#2a7a3a':'#8a2a2a')+';border-radius:3px;padding:3px 10px;'+
+        'cursor:pointer;font-size:12px;min-width:70px';
+      btn.onclick = function() { var u={}; u[d.name]=on?'0':'1'; go(buildCheatUrl(u)); };
+      return btn;
+    }
+    if (d.type === 'select') {
+      var sel = document.createElement('select');
+      sel.style.cssText = 'background:#0d1b2a;color:#c8d8e8;border:1px solid #2a3f5f;'+
+        'border-radius:3px;padding:3px 8px;font-size:12px;cursor:pointer';
+      d.values.forEach(function(v) {
+        var o = document.createElement('option'); o.value=v; o.textContent=v;
+        if (eff===String(v)) o.selected=true; sel.appendChild(o);
+      });
+      sel.onchange = function() { var u={}; u[d.name]=sel.value; go(buildCheatUrl(u)); };
+      return sel;
+    }
+    var inp = document.createElement('input');
+    inp.type = d.type==='number' ? 'number' : 'text'; inp.value = eff;
+    if (d.min!==undefined) inp.min=String(d.min);
+    if (d.max!==undefined) inp.max=String(d.max);
+    if (d.step!==undefined) inp.step=String(d.step);
+    inp.style.cssText = 'background:#0d1b2a;color:#c8d8e8;border:1px solid #2a3f5f;'+
+      'border-radius:3px;padding:3px 6px;width:'+(d.type==='number'?'90':'220')+'px;font-size:12px';
+    inp.onchange = function() { var u={}; u[d.name]=inp.value; go(buildCheatUrl(u)); };
+    return inp;
+  }
+
+  function typeLabel(d) {
+    if (d.type==='toggle') return '0|1';
+    if (d.type==='select') return d.values.join('|');
+    if (d.type==='number'&&d.min!==undefined&&d.max!==undefined) return d.min+'–'+d.max;
+    return d.type;
+  }
+
+  function render() {
+    var panel = document.createElement('div');
+    panel.style.cssText = 'position:fixed;bottom:0;left:0;right:0;'+
+      'background:rgba(12,18,32,0.97);color:#c8d8e8;'+
+      'font-family:"Segoe UI",system-ui,monospace;font-size:13px;'+
+      'border-top:2px solid #3a7bd5;z-index:2147483647;max-height:48vh;'+
+      'display:flex;flex-direction:column;'+
+      'box-sizing:border-box;box-shadow:0 -4px 24px rgba(0,0,0,0.6)';
+
+    var bubble = document.createElement('button');
+    bubble.style.cssText = 'position:fixed;bottom:8px;right:12px;'+
+      'background:rgba(12,18,32,0.95);color:#7ab8f5;border:1px solid #3a7bd5;'+
+      'border-radius:4px;padding:4px 12px;font-size:12px;'+
+      'font-family:"Segoe UI",system-ui,monospace;cursor:pointer;'+
+      'z-index:2147483647;display:none;box-shadow:0 2px 8px rgba(0,0,0,0.5);user-select:none';
+    bubble.textContent = '🔑 Cheat Panel';
+    bubble.onclick = function() { bubble.style.display='none'; panel.style.display='flex'; };
+    document.body.appendChild(bubble);
+
+    var hdr = document.createElement('div');
+    hdr.style.cssText = 'font-weight:bold;color:#7ab8f5;'+
+      'display:flex;align-items:center;justify-content:space-between;'+
+      'flex-shrink:0;padding:10px 16px 8px;box-sizing:border-box';
+    var hspan = document.createElement('span');
+    hspan.textContent = '🔑 Cheat Panel — ' + location.pathname.split('/').pop();
+    var btns = document.createElement('div');
+    btns.style.cssText = 'display:flex;align-items:center;gap:2px';
+    var minbtn = document.createElement('button');
+    minbtn.textContent = '−';
+    minbtn.title = 'Minimize (restore without reloading)';
+    minbtn.style.cssText = 'background:none;border:none;color:#7ab8f5;font-size:18px;cursor:pointer;padding:0 4px;line-height:1';
+    minbtn.onclick = function() { panel.style.display='none'; bubble.style.display=''; };
+    var xbtn = document.createElement('button');
+    xbtn.textContent = '×'; xbtn.title = 'Close (reload to restore)';
+    xbtn.style.cssText = 'background:none;border:none;color:#7ab8f5;font-size:18px;cursor:pointer;padding:0 4px;line-height:1';
+    xbtn.onclick = function() { panel.remove(); bubble.remove(); };
+    btns.appendChild(minbtn); btns.appendChild(xbtn);
+    hdr.appendChild(hspan); hdr.appendChild(btns); panel.appendChild(hdr);
+
+    var body = document.createElement('div');
+    _scrollEl = body;
+    body.style.cssText = 'overflow-y:auto;flex:1 1 auto;min-height:0;'+
+      'padding:0 16px 14px;box-sizing:border-box';
+
+    var tbl = document.createElement('table');
+    tbl.style.cssText = 'border-collapse:collapse;width:100%;margin-bottom:10px';
+    var hrow = tbl.createTHead().insertRow();
+    ['Parameter','Type/Values','Control','Description'].forEach(function(h) {
+      var th = document.createElement('th');
+      th.textContent = h;
+      th.style.cssText = 'text-align:left;padding:4px 10px;border-bottom:1px solid #1e3050;'+
+        'color:#5a8fc0;font-size:11px;text-transform:uppercase;letter-spacing:.06em;white-space:nowrap;'+
+        'position:sticky;top:0;background:rgba(12,18,32,0.97);z-index:1';
+      hrow.appendChild(th);
+    });
+    var tbody = tbl.createTBody();
+    CHEAT_DEFS.forEach(function(d) {
+      var row = tbody.insertRow(), isSet = _cpQ.has(d.name);
+      row.style.cssText = 'border-bottom:1px solid #131f30;'+
+        (isSet ? 'background:rgba(58,123,213,0.08)' : '');
+      var nc = row.insertCell();
+      nc.style.cssText = 'padding:5px 10px;font-weight:bold;font-size:12px;'+
+        'color:'+(isSet?'#a8d4ff':'#7fa8d0')+';white-space:nowrap;font-family:monospace';
+      nc.textContent = d.name;
+      var tc = row.insertCell();
+      tc.style.cssText = 'padding:5px 10px;color:#5a7a90;font-size:11px;font-family:monospace';
+      tc.textContent = typeLabel(d);
+      var cc = row.insertCell();
+      cc.style.cssText = 'padding:4px 10px;white-space:nowrap';
+      cc.appendChild(makeControl(d));
+      var dc = row.insertCell();
+      dc.style.cssText = 'padding:5px 10px;color:#8aa0b0;font-size:12px';
+      dc.textContent = (d.desc||'')+(d['default']!==undefined?' (default: '+d['default']+')':'');
+    });
+    body.appendChild(tbl);
+
+    var urlBox = document.createElement('div');
+    urlBox.style.cssText = 'background:#080d1a;border:1px solid #1e3050;border-radius:4px;'+
+      'padding:7px 12px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap';
+    var ulbl = document.createElement('span');
+    ulbl.style.cssText = 'color:#5a8fc0;font-size:11px;text-transform:uppercase;'+
+      'letter-spacing:.06em;white-space:nowrap;flex-shrink:0';
+    ulbl.textContent = 'Embed URL:';
+    var ulink = document.createElement('a');
+    ulink.style.cssText = 'color:#5fba7d;word-break:break-all;font-size:12px;'+
+      'font-family:monospace;text-decoration:none';
+    ulink.href = buildCleanUrl({}); ulink.textContent = buildCleanUrl({});
+    ulink.onclick = function(e) { e.preventDefault(); go(buildCheatUrl({})); };
+    var cpybtn = document.createElement('button');
+    cpybtn.textContent = 'copy';
+    cpybtn.style.cssText = 'background:#1a3050;color:#7ab8f5;border:1px solid #2a4a70;'+
+      'border-radius:3px;padding:2px 8px;font-size:11px;cursor:pointer;'+
+      'white-space:nowrap;flex-shrink:0;margin-left:4px';
+    cpybtn.onclick = function() {
+      navigator.clipboard && navigator.clipboard.writeText(buildCleanUrl({}));
+      cpybtn.textContent = '✓ copied';
+      setTimeout(function() { cpybtn.textContent = 'copy'; }, 1500);
+    };
+    urlBox.appendChild(ulbl); urlBox.appendChild(ulink); urlBox.appendChild(cpybtn);
+    body.appendChild(urlBox);
+    panel.appendChild(body);
+    document.body.appendChild(panel);
+
+    try {
+      var savedScroll = sessionStorage.getItem(SCROLL_KEY);
+      if (savedScroll !== null) body.scrollTop = parseFloat(savedScroll) || 0;
+    } catch (e) {}
+  }
+  render();
+})();
+</script>
+</body>
+</html>
