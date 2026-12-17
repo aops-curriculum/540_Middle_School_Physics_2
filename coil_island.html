@@ -814,7 +814,7 @@ function mix(a, b, t) {
   const pa = [1, 3, 5].map(i => parseInt(a.substr(i, 2), 16)), pb = [1, 3, 5].map(i => parseInt(b.substr(i, 2), 16));
   return 'rgb(' + pa.map((v, i) => Math.round(v + (pb[i] - v) * t)).join(',') + ')';
 }
-const MOON = { x: 650, y: 100, r: 26 };
+const MOON = { x: 650, y: 104, r: 34, k: 0.5 };  // k = cos of the Sun-Moon-Earth angle; the terminator is a half ellipse with semi-axes kr and r
 const YEL = '#ffe98a', DARKWIN = '#171a30';
 function glow(wx, y, r, a) {
   const x = wx - cam;
@@ -1001,8 +1001,10 @@ function drawWorld() {
   ctx.fillStyle = 'rgba(190,200,240,' + (0.1 * (1 - t)) + ')'; ctx.beginPath(); ctx.arc(0, 0, MOON.r, 0, 2 * Math.PI); ctx.fill();
   ctx.fillStyle = '#f3f0d6'; ctx.beginPath();
   ctx.arc(0, 0, MOON.r, -Math.PI / 2, Math.PI / 2, false);
-  ctx.ellipse(0, 0, MOON.r * 0.45, MOON.r, 0, Math.PI / 2, -Math.PI / 2, true);
-  ctx.closePath(); ctx.fill(); ctx.restore();
+  ctx.ellipse(0, 0, MOON.r * MOON.k, MOON.r, 0, Math.PI / 2, -Math.PI / 2, true);
+  ctx.closePath(); ctx.fill();
+  // a thin outline in the same color keeps the horns visible all the way to the poles, where they're thinner than a pixel
+  ctx.strokeStyle = '#f3f0d6'; ctx.lineWidth = 1.2; ctx.lineJoin = 'round'; ctx.stroke(); ctx.restore();
   for (const [par, base, col] of [[0.2, 330, mix('#10163a', '#4a4a80', t)], [0.5, 372, mix('#0c1230', '#3a3d6b', t)]]) {
     ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(0, G);
     for (let sx = 0; sx <= W; sx += 8) { const wx = sx + cam * par; ctx.lineTo(sx, Math.round((base + 38 * Math.sin(wx * 0.006 + par * 9) + 18 * Math.sin(wx * 0.017)) / 4) * 4); }
