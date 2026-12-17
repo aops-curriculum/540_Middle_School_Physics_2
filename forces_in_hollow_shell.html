@@ -1,3 +1,4 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -91,12 +92,12 @@
     </div>
     <div class="row">
       <label for="open">Cone opening angle</label>
-      <input id="open" type="range" min="2" max="90" step="1" value="16">
-      <output id="openOut" for="open">16°</output>
+      <input id="open" type="range" min="30" max="60" step="1" value="40">
+      <output id="openOut" for="open">40°</output>
     </div>
   </div>
 
-  <p class="note">Drag the black dot anywhere inside the shell. The pulls from the two highlighted patches stay equal and opposite. The picture is a slice through a spherical shell.</p>
+  <p class="note">Drag the black dot anywhere inside the shell. The pulls from the two highlighted patches change size but always stay equal and opposite. The picture is a slice through a spherical shell.</p>
 </div>
 
 <script>
@@ -104,14 +105,14 @@
 //  Settings (same meaning as in the Asymptote version)
 // ======================================================================
 const R = 1;            // radius of the shell
-const FSCALE = 0.40;    // length of each force arrow (equal for both!)
+const FSCALE = 0.33;    // arrow length per unit of force (one fixed scale, so lengths compare honestly)
 const PMAX = 0.92;      // how close to the shell the dot may be dragged (fraction of R)
 
 // Everything that can change while the page is running lives in "state".
 const state = {
   P: { x: -0.30, y: -0.35 },  // location of the small object
   axis: 25,                   // direction of the cone's center line, degrees
-  half: 8                     // half of the cone's opening angle, degrees
+  half: 20                    // half of the cone's opening angle, degrees
 };
 
 // ======================================================================
@@ -156,6 +157,46 @@ function hit(deg) {
   const c = P.x * P.x + P.y * P.y - R * R;       // |P|² − R²  (negative, since P is inside)
   const t = -b + Math.sqrt(b * b - c);           // distance along the ray
   return { x: P.x + t * u.x, y: P.y + t * u.y };
+}
+
+// ----------------------------------------------------------------------
+// The pull from the shell patch inside a 3D cone (in units of G·m·σ).
+// The cone points along "axisDeg" and has half-angle "halfDeg".
+//
+// Each thin ray inside the cone contributes  û · dΩ / cos α,  where α is the
+// angle at which the ray meets the shell. For a ray from P along û:
+//     cos α = sqrt((P·û)² − (|P|² − R²)) / R
+// We add up these contributions over a grid of rays filling the cone:
+//   beta = angle away from the cone's axis (0 to halfDeg)
+//   phi  = angle around the axis (0 to 360°)
+// The out-of-the-page parts cancel by symmetry, so only the in-page parts
+// (x and y) are added. Returns the force vector {x, y}.
+// ----------------------------------------------------------------------
+function coneForce(axisDeg, halfDeg) {
+  const NB = 20, NPHI = 40;                      // grid size: 800 rays
+  const a = dir(axisDeg);                        // cone axis
+  const e = { x: -a.y, y: a.x };                 // in-page direction perpendicular to the axis
+  const P = state.P;
+  const c = P.x * P.x + P.y * P.y - R * R;       // |P|² − R²
+  const h = halfDeg * Math.PI / 180;
+  const dB = h / NB, dPhi = 2 * Math.PI / NPHI;  // step sizes
+  let Fx = 0, Fy = 0;
+  for (let i = 0; i < NB; i++) {
+    const beta = (i + 0.5) * dB;                 // middle of each step ("midpoint rule")
+    const cb = Math.cos(beta), sb = Math.sin(beta);
+    for (let j = 0; j < NPHI; j++) {
+      const cp = Math.cos((j + 0.5) * dPhi);
+      // In-page part of the ray's direction (the out-of-page part is sb·sin(phi)).
+      const ux = cb * a.x + sb * cp * e.x;
+      const uy = cb * a.y + sb * cp * e.y;
+      const b = P.x * ux + P.y * uy;             // P · û (P has no out-of-page part)
+      const invCos = R / Math.sqrt(b * b - c);   // 1 / cos α
+      const dOmega = sb * dB * dPhi;             // solid angle of this little piece
+      Fx += invCos * dOmega * ux;
+      Fy += invCos * dOmega * uy;
+    }
+  }
+  return { x: Fx, y: Fy };
 }
 
 // Points along the shell, going counterclockwise from point "from" to point "to".
@@ -265,12 +306,18 @@ function draw() {
   strokeLine([P, farMid], c.guide, Math.max(1, 0.7 * k), dash);
   strokeLine([P, nearMid], c.guide, Math.max(1, 0.7 * k), dash);
 
-  // 6. Force arrows (equal length, opposite directions)
+  // 6. Force arrows, computed from the physics.
+  //    The far cone's pull is F; the near cone's pull is exactly −F
+  //    (each ray pairs with the opposite ray on the same chord, which meets the
+  //    shell at the same angle α), so one calculation gives both arrows.
   const d = dir(axis);
-  const farTip = { x: P.x + FSCALE * d.x, y: P.y + FSCALE * d.y };
-  const nearTip = { x: P.x - FSCALE * d.x, y: P.y - FSCALE * d.y };
-  arrow(P, farTip, c.far, 1.8 * k, 10 * k);
-  arrow(P, nearTip, c.near, 1.8 * k, 10 * k);
+  const F = coneForce(axis, h);
+  const farTip = { x: P.x + FSCALE * F.x, y: P.y + FSCALE * F.y };
+  const nearTip = { x: P.x - FSCALE * F.x, y: P.y - FSCALE * F.y };
+  const arrowPx = FSCALE * Math.hypot(F.x, F.y) * view.s;   // arrow length on screen
+  const head = Math.min(10 * k, 0.45 * arrowPx);           // shrink the head on short arrows
+  arrow(P, farTip, c.far, 1.8 * k, head);
+  arrow(P, nearTip, c.near, 1.8 * k, head);
 
   // 7. The object
   const s = toScreen(P);
@@ -347,3 +394,5 @@ resize();
 </script>
 </body>
 </html>
+
+</body></html>
