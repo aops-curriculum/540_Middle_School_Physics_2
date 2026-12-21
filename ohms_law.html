@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="eigennode-aspect" content="3/2">
 <title>Current and Voltage</title>
-<!-- Original AoPS interactive. Middle School Physics 2, MS212 (resistance, Ohm's law): batteries, an analog ammeter and a resistor in series. Step 1 records voltage and current in a table; Step 2 plots current against voltage. -->
+<!-- Original AoPS interactive. Middle School Physics 2, MS212 (resistance, Ohm's law): batteries, an analog ammeter and a resistor in series. Step 1 records voltage and current in a numbered table; Step 2 plots current against voltage. A guided tour of speech bubbles points at each control in turn and moves on when the student does what it says. -->
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html, body { width: 100%; height: 100%; overflow: hidden; }
@@ -53,7 +53,8 @@ const P_TUTORIAL = bool('tutorial', true);
 const P_BATT     = clamp(Math.round(num('batteries', 1)), MIN_CELLS, MAX_CELLS);
 const P_RES      = resById(str('resistor', 'none'));
 const P_READOUT  = bool('readout', true);
-// The how-to cards open by themselves unless turned off; a demo hides them unless tutorial=1 is given.
+const P_DOTNUMS  = bool('dotlabels', true);
+// The guided tour starts by itself unless turned off; a demo hides it unless tutorial=1 is given.
 const TUT_AUTO   = Q.has('tutorial') ? P_TUTORIAL : P_DEMO === 'none';
 
 // ── Canvas ───────────────────────────────────────────────────────────────────
@@ -81,7 +82,8 @@ const POST_NEG = { x: 145, y: WIRE_T }, POST_POS = { x: 255, y: WIRE_T };
 const SLOT = { x: 445, y: WIRE_T, half: 60 };
 const PACK = { cx: 305, y: WIRE_B, cell: 52 };
 const TRAY = { x: 30, y: 520, w: 550, h: 70, cy: 555, xs: [175, 290, 405, 520] };
-const TBL = { x: 610, y: 58, w: 275, head: 28, rowH: 24, cols: [610, 672, 766, 858, 885] };
+// Columns: #, Resistor, Voltage, Current, then × (Step 1) or a check mark (Step 2).
+const TBL = { x: 598, y: 58, w: 287, head: 28, rowH: 24, cols: [598, 624, 686, 772, 858, 885] };
 const TBL_BOTTOM = TBL.y + TBL.head + MAX_ROWS * TBL.rowH;
 // Step 2: the plot (left) and the same table (right).
 const PL = 100, PR = 570, PT = 66, PB = 500;
@@ -90,7 +92,7 @@ const PL = 100, PR = 570, PT = 66, PB = 500;
 let step = 1, cells = P_BATT, slotted = P_RES ? P_RES.id : null;
 let rows = [];            // {res, V, I, pt: {V, I} | null}
 let sel = null;           // Step 2: the row the next click on the plot places
-let tutorial = 0;         // 0 = closed, 1 or 2 = that step's how-to card
+let tour = null;          // the guided tour: { step, i, since, dot } while it runs, null when off
 let confirming = false;   // the "Start over?" card
 const seen = { 1: false, 2: false };
 let flash = null;         // a short message that replaces the hint for a few seconds
@@ -125,7 +127,9 @@ function setFlash(text) {
   setTimeout(draw, 3600);
 }
 function setCells(n) {
+  const before = cells;
   cells = clamp(n, MIN_CELLS, MAX_CELLS);
+  if (cells !== before) tourEvent('cells');
   kick();
 }
 function record() {
@@ -136,17 +140,20 @@ function record() {
   const V = cells * CELL_V;
   rows.push({ res: r.id, V, I: round2(V / r.R), pt: null });
   flash = null;
+  tourEvent('record');
 }
 function goStep2() {
   step = 2;
   sel = rows.length ? nextUnplotted(-1) : null;
-  if (TUT_AUTO && !seen[2]) { tutorial = 2; seen[2] = true; }
+  tour = null;
+  if (TUT_AUTO && !seen[2]) { seen[2] = true; startTour(); }
 }
 function askReset() {
   if (rows.length) confirming = true;
   else doReset();
 }
 function doReset() {
+  const touring = !!tour;
   confirming = false;
   step = 1;
   cells = P_BATT;
@@ -154,10 +161,13 @@ function doReset() {
   rows = [];
   sel = null;
   flash = null;
+  tour = null;
+  if (touring) startTour();   // a tour that was running starts over with the data
   kick();
 }
 
-// ── Needle (a lightly damped spring, like a real meter movement) ─────────────
+// ── Animation: the needle (a lightly damped spring, like a real meter
+//    movement) and the tour's pulsing highlight share one frame loop ─────────
 function kick() {
   if (!animId) { lastT = performance.now(); animId = requestAnimationFrame(tick); }
 }
@@ -165,15 +175,15 @@ function tick(t) {
   const dt = clamp((t - lastT) / 1000, 0, 0.04);
   lastT = t;
   const target = current();
-  const k = 70, c = 2 * Math.sqrt(k) * 0.7;
-  needle.v += (-k * (needle.a - target) - c * needle.v) * dt;
-  needle.a += needle.v * dt;
-  if (Math.abs(needle.a - target) < 2e-4 && Math.abs(needle.v) < 2e-3) {
-    needle.a = target; needle.v = 0; animId = 0; draw();
-    return;
+  if (needle.a !== target || needle.v !== 0) {
+    const k = 70, c = 2 * Math.sqrt(k) * 0.7;
+    needle.v += (-k * (needle.a - target) - c * needle.v) * dt;
+    needle.a += needle.v * dt;
+    if (Math.abs(needle.a - target) < 2e-4 && Math.abs(needle.v) < 2e-3) { needle.a = target; needle.v = 0; }
   }
   draw();
-  animId = requestAnimationFrame(tick);
+  const moving = needle.a !== target || needle.v !== 0;
+  animId = moving || tourNeedsFrames(t) ? requestAnimationFrame(tick) : 0;
 }
 
 // ── Drawing helpers ──────────────────────────────────────────────────────────
@@ -209,17 +219,13 @@ function wrapLines(s, maxW) {
   if (cur) out.push(cur);
   return out;
 }
-function arrowHead(x, y, ang, len) {
-  ctx.beginPath();
-  ctx.moveTo(x, y);
-  ctx.lineTo(x - len * Math.cos(ang - Math.PI / 6), y - len * Math.sin(ang - Math.PI / 6));
-  ctx.lineTo(x - len * Math.cos(ang + Math.PI / 6), y - len * Math.sin(ang + Math.PI / 6));
-  ctx.closePath(); ctx.fill();
-}
-function glow(x, y, w, h, r) {
+// A blue glowing outline around a control. pulse (0 to 1) makes it breathe.
+function glow(x, y, w, h, r, pulse) {
+  const p = pulse === undefined ? 1 : pulse;
   ctx.save();
+  ctx.globalAlpha = 0.55 + 0.45 * p;
   ctx.strokeStyle = '#3498db'; ctx.lineWidth = 3;
-  ctx.shadowColor = 'rgba(52,152,219,0.9)'; ctx.shadowBlur = 12;
+  ctx.shadowColor = 'rgba(52,152,219,0.9)'; ctx.shadowBlur = 6 + 10 * p;
   roundRect(x - 5, y - 5, w + 10, h + 10, r + 5); ctx.stroke();
   ctx.restore();
 }
@@ -286,7 +292,7 @@ function drawButton(b) {
 // ── Buttons ──────────────────────────────────────────────────────────────────
 function buttons() {
   const b = [
-    { key: 'help',  label: '?',     x: 768, y: 12, w: 34, h: 32, font: 'bold 18px Arial', act: () => { tutorial = step; } },
+    { key: 'help',  label: '?',     x: 768, y: 12, w: 34, h: 32, font: 'bold 18px Arial', act: startTour },
     { key: 'reset', label: 'Reset', x: 810, y: 12, w: 75, h: 32, act: askReset },
   ];
   if (step === 1) {
@@ -298,21 +304,14 @@ function buttons() {
   return b;
 }
 
-const TUT_CARD = { x: 130, y: 108, w: 640, h: 384 };
 const CONFIRM_CARD = { x: 250, y: 215, w: 400, h: 170 };
 function overlayButtons() {
-  if (confirming) {
-    const c = CONFIRM_CARD;
-    return [
-      { key: 'yes', label: 'Start over', x: c.x + 56, y: c.y + 108, w: 136, h: 38, act: doReset },
-      { key: 'no',  label: 'Cancel', gray: true, x: c.x + 208, y: c.y + 108, w: 136, h: 38, act: () => { confirming = false; } },
-    ];
-  }
-  if (tutorial) {
-    const c = TUT_CARD;
-    return [{ key: 'gotit', label: 'Got it', x: c.x + c.w / 2 - 65, y: c.y + c.h - 60, w: 130, h: 40, font: 'bold 17px Arial', act: () => { tutorial = 0; } }];
-  }
-  return [];
+  if (!confirming) return [];
+  const c = CONFIRM_CARD;
+  return [
+    { key: 'yes', label: 'Start over', x: c.x + 56, y: c.y + 108, w: 136, h: 38, act: doReset },
+    { key: 'no',  label: 'Cancel', gray: true, x: c.x + 208, y: c.y + 108, w: 136, h: 38, act: () => { confirming = false; } },
+  ];
 }
 
 // ── Step 1: the circuit ──────────────────────────────────────────────────────
@@ -435,8 +434,8 @@ function drawStep1() {
   drawAmmeter();
   drawSlot();
   drawTray();
-  // Guide the eye to the next thing to do.
-  if (!tutorial && !confirming && !drag && rows.length < GOAL) {
+  // Guide the eye to the next thing to do (the tour draws its own highlight while it runs).
+  if (!tourSpec() && !confirming && !drag && rows.length < GOAL) {
     if (!slotted) glow(TRAY.x, TRAY.y, TRAY.w, TRAY.h, 10);
     else if (settingRecorded()) glow(204, 452, 202, 58, 8);
     else glow(TBL.x, TBL_BOTTOM + 12, TBL.w, 38, 4);
@@ -457,23 +456,25 @@ function drawTable() {
   ctx.fillStyle = '#fff'; ctx.fillRect(T.x, T.y, T.w, TBL_BOTTOM - T.y);
   ctx.fillStyle = '#dfe4e8'; ctx.fillRect(T.x, T.y, T.w, T.head);
   const hy = T.y + T.head / 2 + 1;
-  text('Resistor',    (c[0] + c[1]) / 2, hy, 'bold 13px Arial', '#333', 'center');
-  text('Voltage (V)', (c[1] + c[2]) / 2, hy, 'bold 13px Arial', '#333', 'center');
-  text('Current (A)', (c[2] + c[3]) / 2, hy, 'bold 13px Arial', '#333', 'center');
+  text('#',           (c[0] + c[1]) / 2, hy, 'bold 13px Arial', '#333', 'center');
+  text('Resistor',    (c[1] + c[2]) / 2, hy, 'bold 13px Arial', '#333', 'center');
+  text('Voltage (V)', (c[2] + c[3]) / 2, hy, 'bold 13px Arial', '#333', 'center');
+  text('Current (A)', (c[3] + c[4]) / 2, hy, 'bold 13px Arial', '#333', 'center');
   for (let i = 0; i < MAX_ROWS; i++) {
     const rr = rowRect(i), my = rr.y + rr.h / 2 + 1, row = rows[i];
     if (!row) continue;
     if (step === 2 && i === sel) { ctx.fillStyle = '#fff3b0'; ctx.fillRect(rr.x, rr.y, rr.w, rr.h); }
     else if (step === 2 && hover === 'row:' + i) { ctx.fillStyle = '#eef3f7'; ctx.fillRect(rr.x, rr.y, rr.w, rr.h); }
-    drawResistor(resById(row.res), (c[0] + c[1]) / 2, my - 1, 0.42, 58);
-    text(fmtV(row.V), (c[1] + c[2]) / 2, my, '15px Arial', '#222', 'center');
-    text(fmtI(row.I), (c[2] + c[3]) / 2, my, '15px Arial', '#222', 'center');
-    if (step === 1) text('×', (c[3] + c[4]) / 2, my, 'bold 19px Arial', hover === 'x:' + i ? '#c0392b' : '#b3bac0', 'center');
-    else if (row.pt) drawCheck((c[3] + c[4]) / 2, my);
+    text(String(i + 1), (c[0] + c[1]) / 2, my, 'bold 13px Arial', '#7b8a97', 'center');
+    drawResistor(resById(row.res), (c[1] + c[2]) / 2, my - 1, 0.42, 58);
+    text(fmtV(row.V), (c[2] + c[3]) / 2, my, '15px Arial', '#222', 'center');
+    text(fmtI(row.I), (c[3] + c[4]) / 2, my, '15px Arial', '#222', 'center');
+    if (step === 1) text('×', (c[4] + c[5]) / 2, my, 'bold 19px Arial', hover === 'x:' + i ? '#c0392b' : '#b3bac0', 'center');
+    else if (row.pt) drawCheck((c[4] + c[5]) / 2, my);
   }
   ctx.strokeStyle = '#d3d9de'; ctx.lineWidth = 1;
   for (let i = 1; i < MAX_ROWS; i++) { const y = T.y + T.head + i * T.rowH; line(T.x, y, T.x + T.w, y); }
-  for (let k = 1; k <= 3; k++) line(c[k], T.y, c[k], TBL_BOTTOM);
+  for (let k = 1; k <= 4; k++) line(c[k], T.y, c[k], TBL_BOTTOM);
   ctx.strokeStyle = '#8f9ba5'; ctx.lineWidth = 1.5;
   line(T.x, T.y + T.head, T.x + T.w, T.y + T.head);
   ctx.strokeRect(T.x, T.y, T.w, TBL_BOTTOM - T.y);
@@ -511,6 +512,8 @@ function drawMessage() {
   ctx.font = '14px Arial';
   const bl = m.text ? wrapLines(m.text, w - 2 * pad) : [];
   const h = 2 * pad + tl.length * 20 + bl.length * 19 + (tl.length && bl.length ? 4 : 0);
+  const L = tourLayout();
+  if (L && boxesHit(L, { x, y: y0, w, h })) return;
   const sty = m.kind === 'done' ? ['#e9f7ef', '#27ae60', '#1e8449']
             : m.kind === 'warn' ? ['#fdecea', '#e74c3c', '#a93226']
             : ['#ffffff', '#c9d1d7', '#2c3e50'];
@@ -555,6 +558,67 @@ function drawPoint(row, x, y, alpha) {
   ctx.restore();
 }
 
+// Each plotted dot gets its row number in small gray type, at whichever corner
+// is clear of the other dots, the other numbers, the legend and the oval.
+function legendRect() {
+  const used = [...new Set(rows.map(w => w.res))];
+  if (!used.length) return null;
+  ctx.font = '14px Arial';
+  const bw = Math.max(...used.map(id => ctx.measureText(resById(id).name + ' resistor').width)) + 44;
+  return { x: PL + 12, y: PT + 12, w: bw, h: 12 + used.length * 22 };
+}
+function drawDotNumbers(top, oval) {
+  const pts = [];
+  rows.forEach((row, i) => { if (row.pt) pts.push({ i, x: vx(row.pt.V), y: iy(row.pt.I, top) }); });
+  if (!pts.length) return;
+  const font = 'bold 12px Arial', th = 12, gap = 6.5;
+  ctx.font = font;
+  const boxes = [], leg = legendRect();
+  if (leg) boxes.push(leg);
+  const L = tourLayout();
+  if (L) {
+    boxes.push(L);
+    for (const t of L.tails) {
+      const xs = t.map(q => q[0]), ys = t.map(q => q[1]);
+      boxes.push({ x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) });
+    }
+  }
+  const ovalPts = [];
+  if (oval) for (let k = 0; k < 160; k++) {
+    const a = k * Math.PI / 80;
+    ovalPts.push([oval.x + oval.rx * Math.cos(a), oval.y + oval.ry * Math.sin(a)]);
+  }
+  const hitsBox = (b, q) => !(b.x + b.w < q.x || q.x + q.w < b.x || b.y + b.h < q.y || q.y + q.h < b.y);
+  const distTo = (b, x, y) => Math.hypot(Math.max(b.x - x, 0, x - (b.x + b.w)), Math.max(b.y - y, 0, y - (b.y + b.h)));
+  const out = [];
+  for (const p of pts) {
+    const s = String(p.i + 1), tw = ctx.measureText(s).width + 2;
+    // corners first, then straight above, below and to the sides, then the same a little farther out
+    let pick = null, fewest = Infinity;
+    search: for (const far of [0, 7]) for (const [dx, dy] of [[-1, -1], [1, 1], [-1, 1], [1, -1], [0, -1], [0, 1], [-1, 0], [1, 0]]) {
+      const g = (dx && dy ? gap : gap + 2.5) + far;
+      const b = { x: dx > 0 ? p.x + g : dx < 0 ? p.x - g - tw : p.x - tw / 2,
+                  y: dy > 0 ? p.y + g : dy < 0 ? p.y - g - th : p.y - th / 2, w: tw, h: th };
+      const bad = (b.x >= PL + 2 && b.x + b.w <= PR - 2 && b.y >= PT + 2 && b.y + b.h <= PB - 2 ? 0 : 1)
+        + pts.filter(q => q !== p && distTo(b, q.x, q.y) <= 9).length
+        + boxes.filter(q => hitsBox(b, q)).length
+        + (ovalPts.some(([x, y]) => distTo(b, x, y) <= 2.5) ? 1 : 0);
+      if (bad < fewest) { fewest = bad; pick = b; }
+      if (!bad) break search;
+    }
+    boxes.push(pick);
+    out.push([s, pick]);
+  }
+  ctx.save();
+  ctx.font = font; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,0.92)'; ctx.fillStyle = '#5d6d7e';
+  for (const [s, b] of out) {
+    ctx.strokeText(s, b.x + b.w / 2, b.y + b.h / 2 + 1);
+    ctx.fillText(s, b.x + b.w / 2, b.y + b.h / 2 + 1);
+  }
+  ctx.restore();
+}
+
 function drawStep2() {
   const top = iTop(), st = iStep(top), dec = st < 0.1 ? 2 : 1;
   const nI = Math.round(top / st);
@@ -588,12 +652,10 @@ function drawStep2() {
   ctx.restore();
 
   // legend: one entry per resistor in the table
-  const used = [...new Set(rows.map(w => w.res))];
-  if (used.length) {
-    ctx.font = '14px Arial';
+  const used = [...new Set(rows.map(w => w.res))], leg = legendRect();
+  if (leg) {
     const labels = used.map(id => resById(id).name + ' resistor');
-    const bw = Math.max(...labels.map(s => ctx.measureText(s).width)) + 44, bh = 12 + used.length * 22;
-    const bx = PL + 12, by = PT + 12;
+    const bw = leg.w, bh = leg.h, bx = leg.x, by = leg.y;
     ctx.fillStyle = 'rgba(255,255,255,0.95)'; ctx.fillRect(bx, by, bw, bh);
     ctx.strokeStyle = '#b8c1c8'; ctx.lineWidth = 1; ctx.strokeRect(bx, by, bw, bh);
     used.forEach((id, k) => {
@@ -629,17 +691,21 @@ function drawStep2() {
   if (guide && guide.ghost) drawPoint(guide.row, vx(guide.V), iy(guide.I, top), 0.45);
 
   // dashed oval around the points at one voltage (for lesson images)
+  let oval = null;
   if (P_CIRCLE !== null) {
     const ys = rows.filter(w => w.pt && Math.abs(w.pt.V - P_CIRCLE) < 0.05).map(w => iy(w.pt.I, top));
     if (ys.length) {
       const y0 = Math.min(...ys) - 24, y1 = Math.max(...ys) + 24;
+      oval = { x: vx(P_CIRCLE), y: (y0 + y1) / 2, rx: 22, ry: (y1 - y0) / 2 };
       ctx.save();
       ctx.setLineDash([5, 5]); ctx.strokeStyle = '#333'; ctx.lineWidth = 2.5;
-      ctx.beginPath(); ctx.ellipse(vx(P_CIRCLE), (y0 + y1) / 2, 22, (y1 - y0) / 2, 0, 0, 2 * Math.PI); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(oval.x, oval.y, oval.rx, oval.ry, 0, 0, 2 * Math.PI); ctx.stroke();
       ctx.setLineDash([]);
       ctx.restore();
     }
   }
+
+  if (P_DOTNUMS) drawDotNumbers(top, oval);
 
   // readout next to the pointer
   if (guide && P_READOUT) {
@@ -657,81 +723,216 @@ function drawStep2() {
   }
 }
 
-// ── Overlays ─────────────────────────────────────────────────────────────────
-const TUT = {
-  1: { title: 'Step 1: Take data', items: [
-    'Put a resistor in the circuit: click one in the tray, or drag it into the empty slot.',
-    'Click − or + to change the number of batteries. The ammeter shows the current.',
-    'Click Record. The voltage and the current go into your table.',
-    'Record five data points.',
-  ] },
-  2: { title: 'Step 2: Plot your data', items: [
-    'The highlighted row in your table is the next point to plot.',
-    'Find its voltage on the bottom axis and its current on the side axis.',
-    'Click the plot where they meet. A dot appears in the resistor\'s color.',
-    'To fix a dot, drag it. Or click its row, then click the plot.',
-  ] },
-};
+// ── Guided tour ──────────────────────────────────────────────────────────────
+// Speech bubbles that point at one control at a time. Each one waits until the
+// student does what it says, then the next appears. The tour never blocks the
+// sim: every control works while a bubble is up, and × or Esc ends it.
+//   Step 1: 0 choose a resistor (tray) -> 1 change the batteries (− and +)
+//           -> 2 click Record -> 3 "That's data point 1" nudge, gone at the
+//           student's next action.
+//   Step 2: 0 plot the highlighted row -> 1 "Now plot data point 2" nudge, gone
+//           at the next dot; 2 "To fix a dot, drag it" when nothing is left to plot.
+const REDUCED_MOTION = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+const UI_FONT = '"Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif';
+const BUB = { pad: 13, r: 10, tail: 11, half: 10, gap: 8, titleH: 23, bodyH: 20,
+              titleFont: 'bold 18px ' + UI_FONT, bodyFont: '15px ' + UI_FONT,
+              fill: '#1f2d3d', title: '#ffffff', body: '#d2dbe5', close: '#8a9cb0' };
 
-function drawTutorial() {
-  const c = TUT_CARD, t = TUT[tutorial];
-  ctx.fillStyle = 'rgba(30,40,50,0.45)'; ctx.fillRect(0, 0, W, H);
+function startTour() {
+  confirming = false;
+  if (step === 1) {
+    tour = { step: 1, i: !slotted ? 0 : (!rows.length || settingRecorded()) ? 1 : 2 };
+  } else {
+    if (!rows.length) { tour = null; return; }
+    const firstDot = rows.findIndex(w => w.pt);
+    tour = { step: 2, i: sel !== null ? 0 : 2, dot: firstDot };
+  }
+  tour.since = performance.now();
+  tour.shown = null;
+  kick();
+}
+function endTour() { tour = null; }
+function setTour(i, extra) {
+  tour.i = i;
+  Object.assign(tour, extra || {});
+  kick();
+}
+// Called after each thing the student does.
+function tourEvent(ev, idx) {
+  if (!tour || tour.step !== step) return;
+  const i = tour.i;
+  if (step === 1) {
+    if (ev === 'record') { if (i < 3 && rows.length < GOAL) setTour(3); else endTour(); }
+    else if (i === 3) endTour();
+    else if (ev === 'slot' && i === 0) setTour(1);
+    else if (ev === 'unslot') setTour(0);
+    else if (ev === 'cells' && i === 1 && slotted) setTour(2);
+  } else if (ev === 'place') {
+    if (i === 0) setTour(sel !== null ? 1 : 2, { dot: idx });
+    else endTour();
+  } else if (ev === 'move' && i > 0) endTour();
+}
+
+// What the current bubble says and what it points at (null = no bubble now).
+//   hi: the control(s) it points at, each glowing; multi: one tail per control.
+function tourSpec() {
+  if (!tour || confirming || tour.step !== step) return null;
+  if (step === 1) {
+    const i = tour.i < 3 && !slotted ? 0 : tour.i;
+    if (i === 0) {
+      if (drag && drag.type === 'res' && drag.moved) return null;   // out of the way while a resistor is carried
+      return { id: '1-0', title: 'Choose a resistor', body: 'Click one, or drag it into the empty slot.', maxW: 300,
+               hi: [{ x: TRAY.x, y: TRAY.y, w: TRAY.w, h: TRAY.h, r: 10 }], sides: ['top'] };
+    }
+    if (i === 1) return { id: '1-1', title: 'Change the number of batteries', body: 'Click − or +. The ammeter shows the current.', maxW: 330,
+                          hi: [{ x: 212, y: 460, w: 36, h: 36, r: 18, off: cells <= MIN_CELLS }, { x: 362, y: 460, w: 36, h: 36, r: 18, off: cells >= MAX_CELLS }],
+                          multi: true, sides: ['bottom'] };
+    if (i === 2) return { id: '1-2', title: 'Click Record', body: 'The voltage and the current go into your table.',
+                          hi: [{ x: TBL.x, y: TBL_BOTTOM + 12, w: TBL.w, h: 38, r: 4 }], sides: ['bottom', 'left'] };
+    const n = rows.length;
+    if (!n) return null;
+    const rr = rowRect(n - 1);
+    return { id: '1-3-' + n, title: 'That\'s data point ' + n, body: 'Record ' + GOAL + ' data points. Change the batteries before each one.', maxW: 232,
+             hi: [{ ...rr, r: 2 }], sides: ['left', 'bottom'],
+             avoid: [{ x: METER.x, y: METER.y, w: METER.w, h: METER.h }, { x: SLOT.x - 70, y: SLOT.y - 26, w: 140, h: 76 }] };
+  }
+  const leg = legendRect(), top = iTop();
+  if (tour.i < 2 && sel !== null) {
+    const r = rows[sel], k = sel + 1, rr = rowRect(sel);
+    const ans = { x: vx(r.V) - 26, y: iy(r.I, top) - 26, w: 52, h: 52 };   // keep clear of where the dot belongs
+    const base = { hi: [{ ...rr, r: 2 }], noGlow: true, sides: ['left', 'bottom', 'top'], avoid: leg ? [leg, ans] : [ans], maxW: 250 };
+    if (tour.i === 1) return { ...base, id: '2-1-' + sel, title: 'Now plot data point ' + k, body: 'Plot every row the same way. To fix a dot, drag it.' };
+    if (!r.pt) return { ...base, id: '2-0-' + sel, title: 'Plot data point ' + k,
+                        body: 'Find ' + fmtV(r.V) + ' V on the bottom axis and ' + fmtI(r.I) + ' A on the side axis. Click where they meet.' };
+    return { ...base, id: '2-0-' + sel, title: 'Move data point ' + k, body: 'Click the plot where it should go, or drag its dot.' };
+  }
+  const d = rows[tour.dot];
+  if (!d || !d.pt) return null;
+  const x = vx(d.pt.V), y = iy(d.pt.I, top);
+  return { id: '2-2-' + tour.dot, title: 'To fix a dot, drag it', body: 'Or click its row, then click the plot.', maxW: 250,
+           hi: [{ x: x - 7, y: y - 7, w: 14, h: 14, r: 7 }], sides: ['top', 'right', 'left', 'bottom'], avoid: leg ? [leg] : [] };
+}
+
+function boxesHit(a, b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; }
+
+// Where a w × h bubble goes next to target t: the first preferred side (sliding
+// along it if needed) that stays on the canvas, clear of t and of every avoid box,
+// with t's center in reach of a straight tail.
+function placeBubble(t, w, h, sides, avoid) {
+  const off = BUB.gap + BUB.tail, M = 6, inset = BUB.r + BUB.half;
+  const cx = t.x + t.w / 2, cy = t.y + t.h / 2;
+  const keepOff = { x: t.x - BUB.gap + 1, y: t.y - BUB.gap + 1, w: t.w + 2 * BUB.gap - 2, h: t.h + 2 * BUB.gap - 2 };
+  let first = null;
+  for (const side of sides) {
+    for (const shift of [0, -0.35, 0.35, -0.7, 0.7]) {
+      const vert = side === 'top' || side === 'bottom';
+      let x = vert ? cx - w / 2 + shift * w / 2 : side === 'left' ? t.x - off - w : t.x + t.w + off;
+      let y = vert ? (side === 'top' ? t.y - off - h : t.y + t.h + off) : cy - h / 2 + shift * h / 2;
+      x = clamp(x, M, W - M - w); y = clamp(y, M, H - M - h);
+      const b = { x, y, w, h, side };
+      const reach = vert ? Math.min(x + w - inset, t.x + t.w) - Math.max(x + inset, t.x) >= 0
+                         : Math.min(y + h - inset, t.y + t.h) - Math.max(y + inset, t.y) >= 0;
+      const gapOk = vert ? (side === 'top' ? t.y - (y + h) : y - (t.y + t.h)) >= off - 1
+                         : (side === 'left' ? t.x - (x + w) : x - (t.x + t.w)) >= off - 1;
+      if (!first) first = b;
+      if (reach && gapOk && !boxesHit(b, keepOff) && (avoid || []).every(a => !boxesHit(b, a))) return b;
+    }
+  }
+  return first;
+}
+
+// A straight tail from bubble b to control t: base on b's edge, tip just short of t.
+function tailFor(b, t) {
+  const inset = BUB.r + BUB.half;
+  if (b.side === 'top' || b.side === 'bottom') {
+    const ax = clamp(clamp(t.x + t.w / 2, b.x + inset, b.x + b.w - inset), t.x, t.x + t.w);
+    const ey = b.side === 'top' ? b.y + b.h : b.y;
+    const ty = b.side === 'top' ? t.y - BUB.gap : t.y + t.h + BUB.gap;
+    const inward = b.side === 'top' ? -1 : 1;
+    return [[ax - BUB.half, ey + inward], [ax, ty], [ax + BUB.half, ey + inward]];
+  }
+  const ay = clamp(clamp(t.y + t.h / 2, b.y + inset, b.y + b.h - inset), t.y, t.y + t.h);
+  const ex = b.side === 'left' ? b.x + b.w : b.x;
+  const tx = b.side === 'left' ? t.x - BUB.gap : t.x + t.w + BUB.gap;
+  const inward = b.side === 'left' ? -1 : 1;
+  return [[ex + inward, ay - BUB.half], [tx, ay], [ex + inward, ay + BUB.half]];
+}
+
+function tourLayout() {
+  const s = tourSpec();
+  if (!s) return null;
+  const maxW = s.maxW || 270;
+  ctx.font = BUB.titleFont;
+  const titleLines = wrapLines(s.title, maxW - 20);
+  const tW = Math.max(...titleLines.map(l => ctx.measureText(l).width)) + 20;   // room for the ×
+  ctx.font = BUB.bodyFont;
+  const bodyLines = s.body ? wrapLines(s.body, maxW) : [];
+  const bW = bodyLines.length ? Math.max(...bodyLines.map(l => ctx.measureText(l).width)) : 0;
+  const w = Math.ceil(Math.max(tW, bW)) + 2 * BUB.pad;
+  const h = 2 * BUB.pad + titleLines.length * BUB.titleH + (bodyLines.length ? 4 + bodyLines.length * BUB.bodyH : 0) - 3;
+  const xs = s.hi.map(t => t.x), ys = s.hi.map(t => t.y);
+  const target = { x: Math.min(...xs), y: Math.min(...ys) };
+  target.w = Math.max(...s.hi.map(t => t.x + t.w)) - target.x;
+  target.h = Math.max(...s.hi.map(t => t.y + t.h)) - target.y;
+  const b = placeBubble(target, w, h, s.sides, s.avoid);
+  const tails = (s.multi ? s.hi : [target]).map(t => tailFor(b, t));
+  return { s, x: b.x, y: b.y, w, h, side: b.side, tails, titleLines, bodyLines,
+           close: { x: b.x + w - 30, y: b.y + 3, w: 27, h: 27 } };
+}
+
+function tourHit(p) {
+  const L = tourLayout();
+  if (!L) return null;
+  if (inRect(p, L.close)) return 'close';
+  return inRect(p, L) ? 'bubble' : null;
+}
+
+// Keep drawing frames while a bubble is up, for its fade-in and the breathing glow.
+function tourNeedsFrames(t) {
+  return !!tourSpec() && (!REDUCED_MOTION || t - tour.since < 400);
+}
+
+function drawTour(now) {
+  const L = tourLayout();
+  if (!L) return;
+  if (tour.shown !== L.s.id) { tour.shown = L.s.id; tour.since = now; }
+  const age = now - tour.since;
+  const fade = REDUCED_MOTION ? 1 : clamp(age / 240, 0, 1), ease = 1 - Math.pow(1 - fade, 3);
+  const pulse = REDUCED_MOTION ? 1 : 0.5 + 0.5 * Math.cos(age / 1500 * 2 * Math.PI);
+  if (!L.s.noGlow) for (const t of L.s.hi) if (!t.off) glow(t.x, t.y, t.w, t.h, t.r, pulse);
+
+  // It slides in toward what it points at.
+  const dir = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] }[L.side], d = 8 * (1 - ease);
   ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.3)'; ctx.shadowBlur = 20; ctx.shadowOffsetY = 6;
-  roundRect(c.x, c.y, c.w, c.h, 12); ctx.fillStyle = '#fff'; ctx.fill();
+  ctx.globalAlpha = ease;
+  ctx.translate(dir[0] * d, dir[1] * d);
+  const { x, y, w, h } = L, r = BUB.r;
+  const path = new Path2D();
+  path.moveTo(x + r, y);
+  path.arcTo(x + w, y, x + w, y + h, r);
+  path.arcTo(x + w, y + h, x, y + h, r);
+  path.arcTo(x, y + h, x, y, r);
+  path.arcTo(x, y, x + w, y, r);
+  path.closePath();
+  for (let [a, b, c] of L.tails) {
+    // wind each tail the same way as the box so the fill is one shape with one shadow
+    if ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0) [a, c] = [c, a];
+    path.moveTo(a[0], a[1]); path.lineTo(b[0], b[1]); path.lineTo(c[0], c[1]); path.closePath();
+  }
+  ctx.save();
+  ctx.shadowColor = 'rgba(15,23,42,0.30)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 6;
+  ctx.fillStyle = BUB.fill; ctx.fill(path);
   ctx.restore();
-  text(t.title, c.x + 30, c.y + 40, 'bold 22px Arial', '#2c3e50');
-  let y = c.y + 82;
-  t.items.forEach((s, k) => {
-    ctx.beginPath(); ctx.arc(c.x + 44, y + 9, 13, 0, 2 * Math.PI);
-    ctx.fillStyle = 'rgba(76,175,80,0.9)'; ctx.fill();
-    text(String(k + 1), c.x + 44, y + 10, 'bold 15px Arial', '#fff', 'center');
-    ctx.font = '16px Arial';
-    for (const ln of wrapLines(s, 320)) { text(ln, c.x + 68, y, '16px Arial', '#333', 'left', 'top'); y += 22; }
-    y += 14;
-  });
-  const ix = c.x + 418, iyy = c.y + 70;
-  if (tutorial === 1) drawTutIllus1(ix, iyy); else drawTutIllus2(ix, iyy);
-  for (const b of overlayButtons()) drawButton(b);
-}
-
-// A resistor going from the tray into the slot.
-function drawTutIllus1(x, y) {
-  roundRect(x, y, 196, 220, 10); ctx.fillStyle = '#f3f5f7'; ctx.fill();
-  const cx = x + 98, sy = y + 52;
-  ctx.strokeStyle = '#2f2f2f'; ctx.lineWidth = 3;
-  line(x + 12, sy, cx - 52, sy); line(cx + 52, sy, x + 184, sy);
-  ctx.save(); ctx.setLineDash([5, 5]); ctx.strokeStyle = '#3498db'; ctx.lineWidth = 2.5;
-  roundRect(cx - 42, sy - 19, 84, 38, 7); ctx.stroke(); ctx.restore();
-  for (const sx of [cx - 52, cx + 52]) { roundRect(sx - 8, sy - 7, 16, 14, 3); ctx.fillStyle = '#9aa0a6'; ctx.fill(); }
-  drawResistor(RESISTORS[0], cx, y + 178, 0.85, 50);
-  ctx.strokeStyle = '#3498db'; ctx.fillStyle = '#3498db'; ctx.lineWidth = 3;
-  line(cx, y + 156, cx, sy + 34);
-  arrowHead(cx, sy + 26, -Math.PI / 2, 13);
-  text('click', cx + 14, y + 112, 'bold 13px Arial', '#3498db');
-  text('or drag', cx + 14, y + 129, 'bold 13px Arial', '#3498db');
-}
-
-// A small plot with one point and dashed lines down to each axis.
-function drawTutIllus2(x, y) {
-  roundRect(x, y, 196, 220, 10); ctx.fillStyle = '#f3f5f7'; ctx.fill();
-  const ox = x + 60, oy = y + 170, w = 120, h = 135;
-  ctx.fillStyle = '#fff'; ctx.fillRect(ox, oy - h, w, h);
-  ctx.strokeStyle = '#dde2e6'; ctx.lineWidth = 1;
-  for (let k = 1; k <= 5; k++) { line(ox + k * w / 5, oy - h, ox + k * w / 5, oy); line(ox, oy - k * h / 5, ox + w, oy - k * h / 5); }
-  ctx.strokeStyle = '#333'; ctx.lineWidth = 2;
-  poly([[ox, oy - h], [ox, oy], [ox + w, oy]]);
-  const px = ox + 3 * w / 5, py = oy - 3 * h / 5;
-  ctx.save(); ctx.setLineDash([5, 5]); ctx.strokeStyle = '#7f8c8d'; ctx.lineWidth = 1.5;
-  line(px, py, px, oy); line(px, py, ox, py);
+  let ty = y + BUB.pad;
+  for (const l of L.titleLines) { text(l, x + BUB.pad, ty, BUB.titleFont, BUB.title, 'left', 'top'); ty += BUB.titleH; }
+  ty += 4;
+  for (const l of L.bodyLines) { text(l, x + BUB.pad, ty, BUB.bodyFont, BUB.body, 'left', 'top'); ty += BUB.bodyH; }
+  const c = L.close;
+  text('×', c.x + c.w / 2, c.y + c.h / 2 + 1, '20px ' + UI_FONT, hover === 'b:tourx' ? '#ffffff' : BUB.close, 'center');
   ctx.restore();
-  drawPoint({ res: 'red' }, px, py, 1);
-  text('3.0 V', px, oy + 13, 'bold 12px Arial', '#333', 'center');
-  text('0.30 A', ox - 5, py, 'bold 12px Arial', '#333', 'right');
-  text('Voltage (V)', ox + w / 2, oy + 34, '12px Arial', '#555', 'center');
-  text('Current (A)', x + 10, y + 18, '12px Arial', '#555');
 }
 
+// ── The "Start over?" card ───────────────────────────────────────────────────
 function drawConfirm() {
   const c = CONFIRM_CARD;
   ctx.fillStyle = 'rgba(30,40,50,0.45)'; ctx.fillRect(0, 0, W, H);
@@ -753,11 +954,12 @@ function draw() {
   drawTable();
   drawMessage();
   for (const b of buttons()) drawButton(b);
+  drawTour(performance.now());
   if (step === 1 && drag && drag.type === 'res' && drag.moved && pointer) {
     drawResistor(resById(drag.id), pointer.x - drag.dx, pointer.y - drag.dy, 1, 50, true);
   }
-  if (tutorial) drawTutorial();
-  else if (confirming) drawConfirm();
+  if (confirming) drawConfirm();
+  if (!animId && tourSpec()) kick();
 }
 
 // ── Hit testing ──────────────────────────────────────────────────────────────
@@ -770,7 +972,7 @@ function hitRowIndex(p) {
 }
 function hitDelete(p) {
   const i = hitRowIndex(p);
-  return i !== null && p.x >= TBL.cols[3] ? i : null;
+  return i !== null && p.x >= TBL.cols[4] ? i : null;
 }
 function hitResistor(p) {
   if (slotted && Math.abs(p.x - SLOT.x) < 50 && Math.abs(p.y - SLOT.y) < 22) return slotted;
@@ -792,7 +994,9 @@ function hitPoint(p) {
   return best;
 }
 function hoverAt(p) {
-  if (tutorial || confirming) { const b = hitButton(overlayButtons(), p); return b ? 'b:' + b.key : null; }
+  if (confirming) { const b = hitButton(overlayButtons(), p); return b ? 'b:' + b.key : null; }
+  const t = tourHit(p);
+  if (t) return t === 'close' ? 'b:tourx' : 'tour';
   const b = hitButton(buttons(), p);
   if (b) return b.enabled === false ? null : 'b:' + b.key;
   if (step === 1) {
@@ -806,7 +1010,7 @@ function hoverAt(p) {
   return null;
 }
 function cursorFor(h) {
-  if (!h) return 'default';
+  if (!h || h === 'tour') return 'default';
   if (h.startsWith('r:') || h.startsWith('pt:')) return 'grab';
   if (h === 'plot') return 'crosshair';
   return 'pointer';
@@ -817,17 +1021,22 @@ function toLogical(e) {
   const r = canvas.getBoundingClientRect();
   return { x: (e.clientX - r.left) * DESIGN_W / r.width, y: (e.clientY - r.top) * DESIGN_H / r.height };
 }
-function inCard(p) { return inRect(p, confirming ? CONFIRM_CARD : TUT_CARD); }
+function inCard(p) { return inRect(p, CONFIRM_CARD); }
 
 canvas.addEventListener('pointerdown', e => {
   e.preventDefault();
   const p = toLogical(e);
   pointer = p;
   drag = null;
-  if (tutorial || confirming) {
+  const th = confirming ? null : tourHit(p);
+  if (confirming) {
     const b = hitButton(overlayButtons(), p);
     if (b) drag = { type: 'button', btn: b };
     else if (!inCard(p)) drag = { type: 'dismiss' };
+  } else if (th === 'close') {
+    drag = { type: 'button', btn: { ...tourLayout().close, act: endTour } };
+  } else if (th) {
+    // a click on a bubble itself does nothing
   } else {
     const b = hitButton(buttons(), p);
     if (b) { if (b.enabled !== false) drag = { type: 'button', btn: b }; }
@@ -853,8 +1062,9 @@ canvas.addEventListener('pointerdown', e => {
                    ox: p.x - vx(pt.V), oy: p.y - iy(pt.I, top) };
           canvas.style.cursor = 'grabbing';
         } else if (sel !== null) {
+          const fresh = !rows[sel].pt;
           rows[sel].pt = snapPt(p.x, p.y);
-          drag = { type: 'point', idx: sel, prevSel: sel, placing: true, moved: false, sx: p.x, sy: p.y, ox: 0, oy: 0 };
+          drag = { type: 'point', idx: sel, prevSel: sel, placing: true, fresh, moved: false, sx: p.x, sy: p.y, ox: 0, oy: 0 };
         }
       }
     }
@@ -891,14 +1101,16 @@ function endDrag(e) {
   if (d.type === 'button') {
     if (inRect(p, d.btn)) d.btn.act();
   } else if (d.type === 'dismiss') {
-    if (!inCard(p)) { tutorial = 0; confirming = false; }
+    if (!inCard(p)) confirming = false;
   } else if (d.type === 'delete') {
-    if (hitDelete(p) === d.idx) { rows.splice(d.idx, 1); flash = null; }
+    if (hitDelete(p) === d.idx) { rows.splice(d.idx, 1); flash = null; tourEvent('delete'); }
   } else if (d.type === 'res') {
+    const before = slotted;
     if (!d.moved) slotted = d.fromSlot ? null : d.id;
     else if (nearSlot(p.x - d.dx, p.y - d.dy)) slotted = d.id;
     else if (d.fromSlot) slotted = null;
     flash = null;
+    if (slotted !== before) tourEvent(slotted ? 'slot' : 'unslot');
     kick();
   } else if (d.type === 'point') {
     if (!d.placing && !d.moved) {
@@ -907,8 +1119,12 @@ function endDrag(e) {
       if (d.prevSel !== null && d.prevSel !== d.idx && !rows[d.prevSel].pt) {
         rows[d.prevSel].pt = snapPt(p.x, p.y);
         sel = nextUnplotted(d.prevSel);
+        tourEvent('place', d.prevSel);
       } else sel = d.idx;
-    } else sel = nextUnplotted(d.idx);
+    } else {
+      sel = nextUnplotted(d.idx);
+      tourEvent(d.fresh ? 'place' : 'move', d.idx);
+    }
   }
   hover = hoverAt(p);
   canvas.style.cursor = cursorFor(hover);
@@ -918,7 +1134,11 @@ canvas.addEventListener('pointerup', endDrag);
 canvas.addEventListener('pointercancel', () => { drag = null; draw(); });
 canvas.addEventListener('pointerleave', () => { if (!drag) { hover = null; pointer = null; draw(); } });
 window.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && (tutorial || confirming)) { tutorial = 0; confirming = false; draw(); }
+  if (e.key !== 'Escape') return;
+  if (confirming) confirming = false;
+  else if (tour) endTour();
+  else return;
+  draw();
 });
 
 // ── Start ────────────────────────────────────────────────────────────────────
@@ -932,8 +1152,8 @@ function init() {
   }
   if (P_STEP) step = P_STEP;
   if (step === 2) sel = rows.length ? nextUnplotted(-1) : null;
-  if (TUT_AUTO) { tutorial = step; seen[step] = true; }
   needle.a = current();
+  if (TUT_AUTO) { seen[step] = true; startTour(); }
 }
 init();
 new ResizeObserver(fit).observe(canvas);
@@ -949,12 +1169,13 @@ fit();
   // ── CONFIGURE: one entry per exposed URL param ──────────────────────────
   var CHEAT_DEFS = [
     {name:'step',      type:'select', values:['1','2'], default:'1', desc:'Step to start on (1 = circuit and table, 2 = table and plot)'},
-    {name:'demo',      type:'select', values:['none','redgreen'], default:'none', desc:'Pre-filled data. redgreen = five rows each for the red and green resistors (1.5 to 7.5 V), all plotted; starts on Step 2 with the how-to cards off'},
+    {name:'demo',      type:'select', values:['none','redgreen'], default:'none', desc:'Pre-filled data. redgreen = five rows each for the red and green resistors (1.5 to 7.5 V), all plotted; starts on Step 2 with the guided tour off'},
     {name:'circle',    type:'number', min:0, max:10, step:0.5, desc:'Draw a dashed oval around the plotted points at this voltage, e.g. 6 (blank = none)'},
-    {name:'tutorial',  type:'toggle', default:1, desc:'Show the how-to card at the start of each step (the ? button always works)'},
+    {name:'tutorial',  type:'toggle', default:1, desc:'Start the guided tour (speech bubbles pointing at each control in turn) at the start of each step. The ? button always replays it'},
     {name:'batteries', type:'number', min:1, max:6, step:1, default:1, desc:'Number of 1.5 V batteries at the start'},
     {name:'resistor',  type:'select', values:['none','red','blue','green','purple'], default:'none', desc:'Resistor already in the circuit at the start'},
     {name:'readout',   type:'toggle', default:1, desc:'While plotting, show guide lines and the voltage and current under the pointer'},
+    {name:'dotlabels', type:'toggle', default:1, desc:'Label each plotted dot with its row number from the table'},
   ];
   var EMBED_KEYS = ['cheat']; // keys stripped from the embeddable URL
   var SCROLL_KEY = 'cheatPanelScroll:' + location.pathname;
