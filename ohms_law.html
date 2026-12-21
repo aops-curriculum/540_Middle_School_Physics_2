@@ -94,6 +94,7 @@ let rows = [];            // {res, V, I, pt: {V, I} | null}
 let sel = null;           // Step 2: the row the next click on the plot places
 let tour = null;          // the guided tour: { step, i, since, dot } while it runs, null when off
 let confirming = false;   // the "Start over?" card
+let checkRes = null;      // after Check: { ok: [bool per row], pts: [pt snapshot per row] }; a moved point drops its verdict
 const seen = { 1: false, 2: false };
 let flash = null;         // a short message that replaces the hint for a few seconds
 let drag = null, hover = null, pointer = null;
@@ -119,6 +120,27 @@ function nextUnplotted(from) {
     if (!rows[i].pt) return i;
   }
   return null;
+}
+
+// Check: a plotted point counts as right when it lands within CHECK_PX (design px)
+// of where that row's voltage and current meet. Students may plot anywhere; the
+// Check button appears once every row is plotted and circles the wrong ones.
+const CHECK_PX = 10;
+function allPlotted() { return rows.length > 0 && rows.every(w => w.pt); }
+function pointRight(w) {
+  const top = iTop();
+  return Math.hypot(vx(w.pt.V) - vx(w.V), iy(w.pt.I, top) - iy(w.I, top)) <= CHECK_PX;
+}
+// The verdict for row i still stands only if its point hasn't moved since Check.
+function verdict(i) {
+  if (!checkRes || i >= checkRes.pts.length || !rows[i] || !rows[i].pt) return null;
+  const a = checkRes.pts[i], b = rows[i].pt;
+  if (!a || a.V !== b.V || a.I !== b.I) return null;
+  return checkRes.ok[i];
+}
+function doCheck() {
+  checkRes = { ok: rows.map(pointRight), pts: rows.map(w => w.pt && { V: w.pt.V, I: w.pt.I }) };
+  sel = null;
 }
 
 // ── Actions ──────────────────────────────────────────────────────────────────
@@ -160,6 +182,7 @@ function doReset() {
   slotted = P_RES ? P_RES.id : null;
   rows = [];
   sel = null;
+  checkRes = null;
   flash = null;
   tour = null;
   if (touring) startTour();   // a tour that was running starts over with the data
@@ -301,6 +324,8 @@ function buttons() {
     b.push({ key: 'record', label: 'Record', x: TBL.x, y: TBL_BOTTOM + 12, w: TBL.w, h: 38, font: 'bold 17px Arial', enabled: !!slotted, act: record });
     b.push({ key: 'step2', label: 'Go to Step 2  →', x: TBL.x, y: 542, w: TBL.w, h: 38, enabled: rows.length >= GOAL, act: goStep2 });
   }
+  if (step === 2 && rows.length >= GOAL && allPlotted())
+    b.push({ key: 'check', label: 'Check my points', x: TBL.x, y: 542, w: TBL.w, h: 38, font: 'bold 17px Arial', act: doCheck });
   return b;
 }
 
@@ -445,8 +470,9 @@ function drawStep1() {
 // ── The data table (both steps) ──────────────────────────────────────────────
 function rowRect(i) { return { x: TBL.x, y: TBL.y + TBL.head + i * TBL.rowH, w: TBL.w, h: TBL.rowH }; }
 
-function drawCheck(x, y) {
-  ctx.strokeStyle = '#27ae60'; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+// Green once Check has confirmed the point; gray means only "plotted".
+function drawCheck(x, y, color) {
+  ctx.strokeStyle = color || '#27ae60'; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   poly([[x - 7, y], [x - 2, y + 5], [x + 7, y - 6]]);
   ctx.lineCap = 'butt'; ctx.lineJoin = 'miter';
 }
@@ -470,7 +496,8 @@ function drawTable() {
     text(fmtV(row.V), (c[2] + c[3]) / 2, my, '15px Arial', '#222', 'center');
     text(fmtI(row.I), (c[3] + c[4]) / 2, my, '15px Arial', '#222', 'center');
     if (step === 1) text('×', (c[4] + c[5]) / 2, my, 'bold 19px Arial', hover === 'x:' + i ? '#c0392b' : '#b3bac0', 'center');
-    else if (row.pt) drawCheck((c[4] + c[5]) / 2, my);
+    else if (row.pt && verdict(i) === false) text('✗', (c[4] + c[5]) / 2, my, 'bold 18px Arial', '#c0392b', 'center');
+    else if (row.pt) drawCheck((c[4] + c[5]) / 2, my, verdict(i) === true ? '#27ae60' : '#b3bac0');
   }
   ctx.strokeStyle = '#d3d9de'; ctx.lineWidth = 1;
   for (let i = 1; i < MAX_ROWS; i++) { const y = T.y + T.head + i * T.rowH; line(T.x, y, T.x + T.w, y); }
@@ -502,6 +529,14 @@ function step2Message() {
     if (!r.pt) return { kind: 'hint', title: 'Plot the highlighted row: ' + fmtV(r.V) + ' V and ' + fmtI(r.I) + ' A.', text: 'Click the plot where that voltage and that current meet.' };
     return { kind: 'hint', title: 'Move this point.', text: 'Click the plot where it should go, or drag the point.' };
   }
+  if (checkRes && rows.length >= GOAL) {
+    const v = rows.map((w, i) => verdict(i));
+    const bad = v.filter(x => x === false).length;
+    if (bad) return { kind: 'warn', title: (bad === 1 ? 'One point is' : WORDS[bad].replace(/^./, c => c.toUpperCase()) + ' points are') + ' in the wrong place.',
+                      text: (bad === 1 ? "It's circled in red. Drag it" : "They're circled in red. Drag each one") + ' to where its voltage and current meet, then click Check my points again.' };
+    if (v.every(x => x === true)) return { kind: 'done', title: 'All ' + WORDS[rows.length] + ' points are in the right place.', text: 'Nice work.' };
+  }
+  if (rows.length >= GOAL) return { kind: 'done', title: 'All your points are plotted.', text: "To fix a point, drag it, or click its row and then click the plot. When you're ready, click Check my points." };
   return { kind: 'done', title: 'All your points are plotted.', text: 'To fix a point, drag it, or click its row and then click the plot.' };
 }
 function drawMessage() {
@@ -704,6 +739,15 @@ function drawStep2() {
       ctx.restore();
     }
   }
+
+  // red rings around the points Check found in the wrong place
+  rows.forEach((w, i) => {
+    if (verdict(i) !== false) return;
+    ctx.save();
+    ctx.strokeStyle = '#e74c3c'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(vx(w.pt.V), iy(w.pt.I, top), 15, 0, 2 * Math.PI); ctx.stroke();
+    ctx.restore();
+  });
 
   if (P_DOTNUMS) drawDotNumbers(top, oval);
 
